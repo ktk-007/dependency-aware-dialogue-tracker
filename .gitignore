@@ -1,0 +1,7 @@
+
+__pycache__/
+*.gguf
+*.safetensors
+checkpoints/
+data/generated/
+.env
