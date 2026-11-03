@@ -68,7 +68,7 @@ def _init_state() -> None:
     ss.setdefault("replay_name", list(REPLAY_FILES)[0])
     ss.setdefault("lm_host", "http://localhost:11434")
     ss.setdefault("lm_model", "qwen2.5:1.5b")
-    ss.setdefault("use_lm", False)
+    ss.setdefault("use_lm", True)
 
 
 def C() -> dict:
@@ -244,6 +244,14 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
         texts.append("Recorded: " + ", ".join(f"{op.op} {op.id}" for op in ops.ops) + ".")
 
     new_view = {n["id"]: (n["status"], json.dumps(n["value"], default=str)) for n in snap}
+    if ss.use_lm and source == "qwen":
+        try:
+            from app.qwen_extractor import chat_reply
+
+            notes = " ".join([b["text"] for b in banners] + texts)
+            texts = [chat_reply(conv["messages"][:-1], user_text, notes)]
+        except Exception:
+            pass
     conv["changed"] = [i for i, v in new_view.items() if conv["prev_view"].get(i) != v]
     conv["prev_view"] = new_view
     if actions:
@@ -490,10 +498,23 @@ def other_view(view: str) -> None:
                           f"{r['dadc_score']:.3f} | {r['revision_fp_rate']:.3f} | {r['avg_latency_ms']:.2f} |"
                           for r in rows]
                 st.markdown("\n".join(lines))
+        dst_path = ROOT / "eval" / "dst_test.json"
+        if dst_path.exists():
+            dres = json.loads(dst_path.read_text(encoding="utf-8"))
+            st.markdown(f"**MultiWOZ 2.4 Paired Plug-in Evaluation (`{dres.get('model')}`, {dres.get('n_dialogs')} dialogues)**")
+            dlines = ["| Arm | JGA | Slot-F1 | Slot-P | Slot-R | Revision-Acc | Slot-Regression | Time (s) |",
+                      "| :-- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |"]
+            for k, r in dres.get("results", {}).items():
+                dlines.append(
+                    f"| **{k} — {r['name']}** | **{r['JGA']:.3f}** | **{r['slot_F1']:.3f}** | "
+                    f"{r['slot_P']:.3f} | {r['slot_R']:.3f} | {r['revision_acc']:.3f} | "
+                    f"{r['regression_rate']:.3f} | {r['seconds']:.1f} |"
+                )
+            st.markdown("\n".join(dlines))
     elif view == "Settings":
         st.markdown("**Extractor**")
-        ss.use_lm = st.toggle("Use Ollama LLM extractor", value=ss.use_lm,
-                              help="Off = deterministic rule extractor.")
+        ss.use_lm = st.toggle("Use Qwen2.5 (local): natural chat + open-schema graph", value=ss.use_lm,
+                              help="Off = rule extractor. On = Qwen replies and every attribute (brand, model, price, ...) becomes a node.")
         ss.lm_host = st.text_input("Ollama host", ss.lm_host)
         ss.lm_model = st.text_input("Model name", ss.lm_model)
         st.markdown("**Demo replay** (steps scripted turns into the active conversation)")

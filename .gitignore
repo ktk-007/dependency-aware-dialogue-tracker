@@ -6,3 +6,13 @@ checkpoints/
 data/generated/
 .env
 data/external/
+
+~$*
+
+*.doc
+*.docx
+~$*
+
+*.doc
+*.docx
+~$*

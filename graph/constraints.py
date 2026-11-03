@@ -48,8 +48,14 @@ class BudgetTotal:
         if not _is_num(budget):
             return [Result(c, Verdict.UNCLEAR, f"{self.budget_id} has no numeric value")
                     for c in members]
-        live = [c for c in members
-                if g.status(c) != Status.RETRACTED and _is_num(g.value(c))]
+        active_or_stale = [
+            c for c in members
+            if g.status(c) in (Status.ACTIVE, Status.STALE) and _is_num(g.value(c))
+        ]
+        live = active_or_stale or [
+            c for c in members
+            if g.status(c) != Status.RETRACTED and _is_num(g.value(c))
+        ]
         total = sum(g.value(c) for c in live)
         if total <= budget:
             verdict, reason = Verdict.VALID, f"total cost {total} <= budget {budget}"

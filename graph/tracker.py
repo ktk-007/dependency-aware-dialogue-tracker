@@ -42,18 +42,47 @@ class Tracker:
         elif isinstance(spec, ExclusiveSpec):
             self.constraints.append(Exclusive([nid, *spec.other_ids]))
 
-    def _neural_verify(self, results: list[Result]) -> list[Result]:
+    def _neural_verify(self, results: list[Result], newly_stale: list[str] = ()) -> list[Result]:
         """Layer B: Run fine-tuned DeBERTa-v3 cross-encoder on UNCLEAR decisions."""
+        stale_set = set(newly_stale)
+        # First check if any stale decision explicitly embeds a superseded assumption value
+        pre_checked: list[Result] = []
+        for r in results:
+            if r.verdict != Verdict.UNCLEAR:
+                pre_checked.append(r)
+                continue
+            nd = self.graph.node(r.node_id)
+            dec_text = f"{nd.label} {nd.value}".lower()
+            conflict_reason = None
+            for a in nx.ancestors(self.graph.g, r.node_id):
+                na = self.graph.node(a)
+                if na.history and str(na.value).lower() not in dec_text:
+                    for old_v in reversed(na.history):
+                        old_s = str(old_v).strip().lower()
+                        if len(old_s) >= 2 and old_s in dec_text:
+                            conflict_reason = (
+                                f"{nd.label} was chosen under {na.label}={old_v}, "
+                                f"which was revised to {na.value}"
+                            )
+                            break
+                if conflict_reason:
+                    break
+            if conflict_reason:
+                self.graph.mark_violated(r.node_id)
+                pre_checked.append(Result(r.node_id, Verdict.VIOLATED, conflict_reason))
+            else:
+                pre_checked.append(r)
+
         if not self.use_neural:
-            return results
+            return pre_checked
         from graph.neural_verifier import get_neural_verifier
 
         nv = get_neural_verifier()
         if not nv.is_available:
-            return results
+            return pre_checked
 
         updated: list[Result] = []
-        for r in results:
+        for r in pre_checked:
             if r.verdict != Verdict.UNCLEAR:
                 updated.append(r)
                 continue
@@ -93,7 +122,7 @@ class Tracker:
                     Verdict.VIOLATED,
                     f"DeBERTa-v3 neural verifier flagged contradiction (p={score.contradiction_prob:.2f})",
                 ))
-            elif score.label == "consistent":
+            elif score.label == "consistent" and r.node_id not in stale_set:
                 self.graph.confirm(r.node_id)
                 updated.append(Result(
                     r.node_id,
@@ -104,7 +133,7 @@ class Tracker:
                 updated.append(Result(
                     r.node_id,
                     Verdict.UNCLEAR,
-                    f"{r.reason}; DeBERTa-v3 uncertain (p={score.contradiction_prob:.2f}, abstained)",
+                    f"{r.reason}; needs re-check after upstream change",
                 ))
         return updated
 
@@ -142,5 +171,5 @@ class Tracker:
             except (KeyError, ValueError) as e:  # bad model output must not crash the app
                 report.errors.append(f"{op.op} {op.id}: {e}")
         report.results = verify(g, self.constraints, extra_nodes=extra_verify)
-        report.results = self._neural_verify(report.results)
+        report.results = self._neural_verify(report.results, newly_stale=report.newly_stale)
         return report
