@@ -1,0 +1,65 @@
+[
+  {
+    "user": "Our budget is 50,000 and we're going in December",
+    "ops": [
+      {"op": "ADD_ASSUMPTION", "id": "A1", "label": "budget", "value": 50000},
+      {"op": "ADD_ASSUMPTION", "id": "A2", "label": "month", "value": "December"}
+    ],
+    "comment": "Turn 1: establish core assumptions"
+  },
+  {
+    "user": "Book the beach hotel for 12,000",
+    "ops": [
+      {"op": "ADD_DECISION", "id": "D1", "label": "hotel", "value": 12000,
+       "depends_on": ["A1", "A2"],
+       "constraints": [
+         {"type": "budget_total", "budget_id": "A1"},
+         {"type": "allowed_values", "source_id": "A2", "allowed": ["October","November","December","January","February","March","April","May","June"]}
+       ]}
+    ],
+    "comment": "Turn 2: first decision (hotel depends on budget + month)"
+  },
+  {
+    "user": "Take the 18k flight",
+    "ops": [
+      {"op": "ADD_DECISION", "id": "D2", "label": "flight", "value": 18000,
+       "depends_on": ["A1"],
+       "constraints": [{"type": "budget_total", "budget_id": "A1"}]}
+    ],
+    "comment": "Turn 3: second decision (flight depends on budget)"
+  },
+  {
+    "user": "Let's plan a hiking day",
+    "ops": [
+      {"op": "ADD_DECISION", "id": "D3", "label": "hiking day", "value": "day 2",
+       "depends_on": ["A2"],
+       "constraints": [{"type": "allowed_values", "source_id": "A2", "allowed": ["October","November","December","January","February","March"]}]}
+    ],
+    "comment": "Turn 4: activity depends on month"
+  },
+  {
+    "user": "Actually our budget is only 30k",
+    "ops": [
+      {"op": "REVISE", "id": "A1", "value": 30000}
+    ],
+    "comment": "Turn 5: THE KEY TURN — budget revision triggers stale cascade"
+  },
+  {
+    "user": "Also add a helicopter tour for 25k",
+    "ops": [
+      {"op": "ADD_DECISION", "id": "D4", "label": "helicopter tour", "value": 25000,
+       "depends_on": ["A1"],
+       "constraints": [{"type": "budget_total", "budget_id": "A1"}]}
+    ],
+    "comment": "Turn 6: add another decision (will be violated)"
+  },
+  {
+    "user": "Never mind the helicopter, and let's go in May instead",
+    "ops": [
+      {"op": "RETRACT", "id": "D4"},
+      {"op": "REVISE", "id": "A2", "value": "May"}
+    ],
+    "comment": "Turn 7: retract + month change (hiking day becomes stale/violated)"
+  }
+]
+

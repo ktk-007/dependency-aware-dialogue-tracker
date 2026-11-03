@@ -1,0 +1,1141 @@
+
+DARC
+Dependency-Aware Reasoning and Consistencyfor Evolving Conversational State
+A research and engineering blueprint
+Research direction • System architecture • Algorithms • Dataset designEvaluation protocol • Implementation roadmap • Portfolio strategy
+Prepared: 03 November 2026
+Important positioning note
+This document is a proposed research plan, not a claim that the proposed combination is already novel or experimentally validated. Novelty must be established through a current literature review, and all performance claims must come from reproducible experiments.
+
+Document map
+1. Executive summary
+2. Starting point: the original project proposal
+3. Refined problem formulation
+4. Research landscape and literature map
+5. Research gap and novelty positioning
+6. Proposed DARC system architecture
+7. Data model and graph ontology
+8. Core algorithms and reasoning workflow
+9. Belief revision and temporal semantics
+10. Dataset strategy and AD-Consistency benchmark
+11. Experimental design and evaluation metrics
+12. Baselines, ablations and error analysis
+13. Implementation stack and repository structure
+14. Detailed implementation roadmap
+15. Demo and product experience
+16. Risks, limitations and mitigation
+17. Expected research contributions and deliverables
+18. Interview and hiring portfolio positioning
+19. Viva / reviewer questions
+20. References and reading plan
+Appendices: schemas, pseudocode, annotation guide, experiment checklist
+This is a working blueprint. Sections labelled “proposed” describe design choices to validate; sections labelled “established background” summarize research directions and should be checked against the original papers before publication.
+
+1. Executive summary
+DARC (Dependency-Aware Reasoning and Consistency for Evolving Conversational State) is a proposed system for maintaining a structured, historically grounded representation of what a user has said, what decisions have been made, why those decisions were made, and whether those decisions remain justified as a conversation evolves.
+Conventional dialogue state tracking (DST) typically focuses on extracting the current values of task-relevant slots. That is useful, but it can be insufficient for long-horizon conversations in which a later decision depends on an earlier assumption that is no longer present in the immediately preceding turns. A system may remember the newest value without preserving the rationale, provenance, temporal validity, or downstream decisions affected by a change.
+DARC addresses this limitation by representing conversational propositions as typed, versioned nodes in a dependency graph. Edges encode relations such as DEPENDS_ON, SUPPORTS, REFINES, SUPERSEDES, CONTRADICTS, CONDITIONAL_ON and EXCEPTION_TO. When new information arrives, DARC extracts propositions, discovers relevant dependencies, checks consistency through symbolic constraints and neural semantic reasoning, and performs controlled belief revision. It preserves history rather than blindly deleting old information, identifies downstream decisions affected by changes, and produces evidence-grounded explanations.
+1.1 One-sentence thesis
+A temporally versioned, typed assumption–decision dependency graph combined with hybrid symbolic-neural verification and dependency-aware belief revision may improve the detection and management of long-range decision inconsistencies compared with flat-history, ordinary DST and simpler contradiction-detection approaches.
+1.2 What DARC is—and is not
+It is a research prototype for conversational state, dependency reasoning, consistency verification and belief revision.
+It is not merely a chatbot, a vector database, a generic knowledge graph, or a binary contradiction classifier.
+It does not assume that every newer statement invalidates every older statement.
+It does not claim that graph memory or temporal reasoning is individually new; the research question concerns the operational combination and measurable value of typed dependencies, temporal versions, hybrid verification and impact-aware revision.
+1.3 Target outcome
+The target is a reproducible research system with: (i) a clear formal problem definition, (ii) a working end-to-end implementation, (iii) a carefully annotated evaluation set, (iv) comparisons against meaningful baselines, (v) ablation studies, (vi) transparent error analysis, and (vii) an interactive demonstration suitable for technical interviews.
+2. Starting point: the original project proposal
+The initial proposal, “Dependency-Aware Dialogue State Tracking for Assumption and Decision Consistency,” established a tractable first version. It proposed LLM-based extraction of slots and assumption–decision units, a rule-based graph builder, a fine-tuned contradiction classifier, ancestor-chain checking, simple belief revision and a Streamlit graph demo.
+2.1 Original pipeline
+Dialogue turn
+   -&gt; LLM extraction: slots + assumption/decision units
+   -&gt; dependency graph builder
+   -&gt; consistency checker against active ancestors
+   -&gt; belief revision
+   -&gt; updated state + provenance graph + conflict report
+2.2 Strengths worth retaining
+A clearly stated gap: ordinary slot tracking does not fully preserve why a value or decision is held.
+A graph makes dependencies inspectable and enables checking beyond the immediately previous turn.
+The project is feasible on a laptop GPU because extraction and graph logic need not be trained from scratch.
+A hand-annotated gold set and a previous-turn-only ablation give the project an initial evaluation story.
+2.3 Weaknesses to improve
+Original design choice
+Why it is limited
+DARC refinement
+Link nodes when domain-slot keys match
+Same slot does not imply semantic dependence; different slots can still be linked by a decision rationale.
+Typed semantic relation discovery with candidate retrieval and relation classification.
+Binary contradiction classifier
+Cannot distinguish contradiction from legitimate revision, refinement, exception or uncertainty.
+Multi-class relation/consistency reasoning plus temporal and constraint checks.
+Newest statement wins
+A new statement may be a correction, hypothetical, exception, temporary condition or mistake.
+Explicit revision policy with evidence, scope, temporal validity and clarification.
+Revoke old ancestor on any detected conflict
+A contradiction label does not prove the older proposition should be deleted globally.
+Version old beliefs; revise only affected claims and dependent decisions.
+Check every ancestor indiscriminately
+Can be computationally wasteful and can surface irrelevant ancestors.
+Retrieve relevant ancestors using graph reachability, semantic relevance and active validity.
+Small synthetic/corrupted gold set
+Can overfit to simple lexical swaps and fail to represent natural dialogue phenomena.
+Use controlled perturbations, naturally occurring examples, human adjudication and held-out splits.
+2.4 Scope evolution
+The original plan deliberately trained one contradiction classifier and used deterministic graph traversal. DARC retains the lightweight, explainable engineering philosophy but expands the task definition. The proposed system should be built in layers, with a minimal baseline first and advanced modules added only when each can be evaluated.
+3. Refined problem formulation
+3.1 Problem setting
+Let a dialogue be a sequence of turns D = (u1, u2, …, uT). At turn t, the system receives a new utterance ut and maintains a conversational state St. Rather than representing St only as a flat mapping of slots to values, DARC maintains a structured set of propositions Pt, a typed dependency graph Gt, temporal validity metadata, provenance and a set of decisions Dt.
+3.2 Proposition representation
+A proposition is a structured claim extracted from one or more dialogue spans. It may express an assumption, requirement, preference, decision, observation, constraint, plan, confirmation, question or correction.
+Proposition = {
+  proposition_id,
+  canonical_subject,
+  predicate_or_slot,
+  value,
+  unit,
+  proposition_type,
+  polarity,
+  modality,
+  condition,
+  scope,
+  source_turn_ids,
+  source_span,
+  speaker,
+  confidence,
+  recorded_at,
+  valid_from,
+  valid_until,
+  status,
+  version,
+  supersedes,
+  evidence_refs
+}
+3.3 Graph representation
+At turn t, define Gt = (Vt, Et), where Vt contains propositions and decision nodes and Et contains typed, directed relations. A relation must include its type, evidence, confidence, and (where appropriate) temporal scope.
+3.4 Core reasoning questions
+What is currently believed, required, preferred, planned or decided?
+Which earlier assumptions, constraints or evidence support a decision?
+Does a new statement contradict an active proposition, or does it legitimately revise it?
+If a proposition changes, which downstream decisions are no longer justified?
+Which facts should remain historically accessible even after being superseded?
+When should the system abstain or ask the user for clarification?
+3.5 Formal task decomposition
+Task
+Input
+Output
+Proposition extraction
+Dialogue turn + relevant context
+Typed propositions with spans and attributes
+Dependency discovery
+New propositions + candidate prior propositions
+Typed relation edges
+Temporal state update
+New propositions + prior versions
+Versioned active/historical state
+Consistency verification
+Candidate proposition/decision + relevant evidence graph
+Consistent, contradiction, revision, conditional, uncertain
+Impact analysis
+Changed or invalidated proposition
+Affected descendants and their status
+Belief revision
+Evidence + relation labels + policy
+Revised state with preserved provenance
+Explanation
+Reasoning trace and source turns
+Human-readable, evidence-linked explanation
+3.6 Definitions that must remain distinct
+Contradiction: two claims cannot both be true under the same scope, time, entity and conditions.
+Revision: a speaker changes or corrects a previously stated value or intention.
+Supersession: a newer proposition replaces an older one for a defined scope or time.
+Refinement: a later proposition adds specificity without necessarily invalidating the earlier one.
+Exception: a specific case overrides a general rule within its scope.
+Neutral / unrelated: the new proposition neither supports nor conflicts with the candidate proposition.
+Uncertain: the available evidence is insufficient to decide safely.
+4. Research landscape and literature map
+This section maps relevant research families. The references are a reading shortlist, not an exhaustive systematic review. Before making a novelty claim or writing a paper, verify bibliographic metadata, versions, benchmarks, baselines and the latest follow-up work from the original publisher or proceedings.
+4.1 Dialogue contradiction detection
+DECODE provides dialogue contradiction data and motivates contradiction detection across conversational turns. It is useful for initializing pairwise contradiction classification, but a pairwise label alone does not supply a full dependency graph, temporal validity model or revision policy.
+CI-ToD studies consistency in task-oriented dialogue and is relevant because task-oriented assistants must maintain coherent dialogue history and knowledge-grounded responses. It can inform benchmark design and consistency baselines.
+4.2 Dialogue state tracking
+DST research studies the extraction and updating of dialogue state, commonly organized around domains, slots and values. MultiWOZ and Schema-Guided Dialogue (SGD) are useful sources of task-oriented dialogues and ontology/schema structures. They are not, by themselves, gold-standard datasets for assumption–decision dependency relations.
+4.3 Long-term conversational memory
+LoCoMo and LongMemEval study long-range conversational memory and question answering, including temporal and multi-session challenges. They are useful for testing retrieval and memory robustness, but their original tasks do not directly measure whether a decision remains justified by its assumptions.
+4.4 Dynamic and temporal graph memory
+Work such as A-Mem and Zep/Graphiti motivates dynamic memory organization and temporal knowledge graphs. These directions support the design choice to preserve history and evolve relationships over time. DARC's evaluation must nevertheless isolate the value of assumption–decision semantics rather than claiming novelty from graph storage alone.
+4.5 Research mapping table
+Research family / example
+What it contributes
+How DARC should use it
+What it does not automatically solve
+DECODE (Nie et al., 2021)
+Dialogue contradiction data and detection task.
+Train/evaluate pairwise contradiction component; construct dialogue-level baselines.
+Typed dependencies, belief revision, downstream impact.
+CI-ToD (Qin et al., 2021)
+Task-oriented dialogue consistency evaluation.
+Use as a task-oriented consistency benchmark/reference.
+General temporal graph revision.
+DST surveys and DST models
+State representation, slot tracking, update paradigms.
+Define ordinary DST baselines and schema handling.
+Why a decision depends on a past assumption.
+MultiWOZ 2.4
+Multi-domain task-oriented dialogues and slot annotations.
+Dialogue source, ontology and baseline state tracking.
+Assumption/decision relation labels.
+Schema-Guided Dialogue
+Domain schemas and multi-domain dialogue.
+Ontology and slot normalization source.
+Dependency graph supervision.
+LoCoMo
+Long conversational memory evaluation.
+Stress-test long-range retrieval and temporal QA where licensing/format permits.
+Decision-dependency ground truth.
+LongMemEval
+Long-term memory evaluation across question types.
+Evaluate retrieval, temporal update and abstention behavior.
+Specific assumption-to-decision graph correctness.
+A-Mem
+Dynamic memory organization for LLM agents.
+Inspiration for memory evolution and linking.
+Formal task-specific belief revision evaluation.
+Zep / Graphiti
+Temporal knowledge graph memory.
+Inspiration for valid-time history and graph updates.
+DARC-specific typed proposition ontology and metrics.
+4.6 Required paper-reading protocol
+Read the abstract, task definition, dataset construction, annotation scheme and evaluation metrics.
+Record what is supervised: utterance labels, pair labels, evidence spans, state updates, graph edges or answer correctness.
+Identify the unit of evaluation: turn, utterance pair, dialogue, proposition, edge, decision or conversation-level answer.
+Reproduce at least one simple baseline before designing a complex model.
+Record limitations and follow-up work. Do not describe a paper as solving or failing to solve something unless its experiments support that statement.
+Build a literature matrix with paper, year, venue, task, data, model, metrics, limitations and relevance to DARC.
+5. Research gap and novelty positioning
+5.1 Candidate research gap
+Existing work separately addresses dialogue state tracking, dialogue contradiction detection, long-term conversational memory and temporal graph memory. DARC investigates whether representing assumptions and decisions as typed, temporally versioned propositions connected by explicit dependencies can improve long-range consistency verification and controlled revision.
+5.2 Proposed research hypothesis
+H1: Dependency-conditioned retrieval and verification will improve long-range contradiction recall and decision-level consistency compared with previous-turn-only and flat-history baselines, without an unacceptable increase in false positives.
+H2: Typed relations and temporal versioning will reduce false contradiction flags on legitimate user revisions, refinements and scoped exceptions.
+H3: Hybrid symbolic-neural verification will improve exact constraint checking and semantic contradiction detection compared with either symbolic-only or neural-only verification.
+H4: Dependency-aware impact propagation will identify downstream decisions invalidated by a changed assumption more accurately than flat state replacement.
+5.3 What can be claimed only after experiments
+That DARC improves F1, state accuracy, calibration, revision accuracy or latency.
+That the proposed graph representation is novel relative to all prior work.
+That DARC is state of the art.
+That a new benchmark is representative of all real-world dialogue.
+The defensible pre-experiment claim is that DARC is a proposed framework and evaluation study. Novelty and effectiveness are hypotheses to test.
+6. Proposed DARC system architecture
+6.1 End-to-end pipeline
+1. Dialogue ingestion
+2. Context selection / memory retrieval
+3. Structured proposition extraction
+4. Normalization and schema validation
+5. Candidate dependency retrieval
+6. Typed relation classification
+7. Temporal graph update
+8. Multi-stage consistency verification
+9. Belief revision and impact propagation
+10. Explanation, state output and audit log
+6.2 Module responsibilities
+Module
+Responsibilities
+Design notes
+Dialogue ingestion
+Store turns, speaker, timestamps, conversation/session IDs.
+Immutable raw dialogue log.
+Context retrieval
+Retrieve relevant propositions, recent turns and candidate ancestors.
+Hybrid lexical/vector/graph retrieval; top-k is configurable.
+Extraction
+Identify proposition spans, entities, slots, types, values, modality, conditions and time.
+LLM structured output; validate against Pydantic schema.
+Normalization
+Canonicalize entities, units, dates, currencies and ontology terms.
+Preserve original surface form alongside normalized value.
+Dependency discovery
+Propose semantic relations between new and prior propositions.
+Candidate retrieval followed by relation classifier / LLM-assisted labeling.
+Graph store
+Persist nodes, edges, temporal fields, evidence and versions.
+NetworkX for prototype; PostgreSQL/Neo4j for persistence.
+Constraint engine
+Evaluate explicit numeric, temporal and logical constraints.
+Deterministic rules with traceable rule IDs.
+Neural verifier
+Classify semantic relation/compatibility for proposition pairs or evidence bundles.
+Fine-tuned cross-encoder; calibrated scores.
+Adjudicator
+Resolve agreement/disagreement between rule and neural outputs.
+Use policy and evidence; abstain on unresolved ambiguity.
+Revision engine
+Supersede, invalidate, retain, or request clarification.
+Never apply a global newest-wins rule blindly.
+Impact analyzer
+Traverse downstream dependencies and re-evaluate affected decisions.
+Incremental recomputation where possible.
+Explanation layer
+Return claim, evidence, path, decision and confidence.
+Every explanation must cite source turn/proposition IDs.
+Evaluation harness
+Run benchmarks, baselines, ablations and error analysis.
+Version datasets, prompts, models and configs.
+6.3 Architecture principles
+Separate extraction from reasoning: a correctly parsed proposition does not imply a correct dependency or consistency judgment.
+Keep raw dialogue immutable: derived state can be rebuilt and audited.
+Store evidence on every important node and edge.
+Represent uncertainty explicitly rather than converting every low-confidence guess into a fact.
+Use deterministic rules for exact constraints and learned models for semantic interpretation.
+Preserve historical versions and scope; do not erase old statements.
+Make every graph update reproducible and logged.
+Build a simple end-to-end baseline before adding advanced models.
+7. Data model and graph ontology
+7.1 Proposition types
+Type
+Definition
+Example
+ASSUMPTION
+Claim treated as a premise for reasoning; may be user-stated or system-inferred.
+Assume the user can spend up to ₹50,000.
+REQUIREMENT
+A condition a solution must satisfy.
+Laptop must have at least 16GB RAM.
+PREFERENCE
+A desired but potentially negotiable attribute.
+Prefer a lightweight laptop.
+DECISION
+A selected action, option or commitment.
+Choose model X.
+OBSERVATION
+An observed or externally supplied fact.
+Model X weighs 1.4 kg.
+CONSTRAINT
+A hard or soft restriction.
+Do not exceed ₹50,000.
+PLAN
+An intended future action.
+Purchase it next week.
+CONFIRMATION
+Explicit acceptance or validation.
+Yes, that budget is correct.
+QUESTION
+An unresolved query; not a belief by default.
+Would 8GB RAM be enough?
+CORRECTION
+A statement that explicitly fixes earlier information.
+I meant ₹80,000, not ₹50,000.
+7.2 Edge types
+Edge
+Direction / meaning
+Example
+DEPENDS_ON
+Decision or proposition -&gt; premise it requires.
+Laptop choice -&gt; budget constraint.
+SUPPORTS
+Evidence -&gt; proposition it supports.
+Official specification -&gt; RAM fact.
+REFINES
+Specific proposition -&gt; broader proposition it refines.
+At least 32GB -&gt; at least 16GB.
+SUPERSEDES
+New version -&gt; older version it replaces in a scope.
+₹80k budget -&gt; earlier ₹50k budget.
+CONTRADICTS
+Proposition &lt;-&gt; incompatible proposition under same scope/time.
+Cannot travel vs must travel.
+CONDITIONAL_ON
+Proposition -&gt; condition under which it holds.
+Buy model X if price is below ₹70k.
+EXCEPTION_TO
+Specific proposition -&gt; general proposition it overrides.
+For this trip, budget can exceed limit.
+DERIVED_FROM
+Derived proposition -&gt; source evidence/proposition.
+Estimated monthly cost -&gt; itemized costs.
+7.3 Node schema
+{
+  "id": "P_00042",
+  "conversation_id": "C_001",
+  "turn_id": "T_014",
+  "speaker": "user",
+  "text": "Actually, I can spend up to 80000.",
+  "subject": "user",
+  "predicate": "budget_max",
+  "value": 80000,
+  "unit": "INR",
+  "type": "CORRECTION",
+  "polarity": "positive",
+  "modality": "asserted",
+  "scope": "laptop_purchase",
+  "condition": null,
+  "confidence": 0.96,
+  "recorded_at": "ISO-8601 timestamp",
+  "valid_from": "conversation event time",
+  "valid_until": null,
+  "status": "ACTIVE",
+  "version": 2,
+  "supersedes": "P_00003",
+  "source_span": "exact original text span",
+  "evidence_refs": ["T_014"]
+}
+7.4 Edge schema
+{
+  "source": "D_00012",
+  "target": "P_00003",
+  "relation": "DEPENDS_ON",
+  "confidence": 0.91,
+  "evidence": "The recommendation is constrained by the stated budget.",
+  "created_at": "ISO-8601 timestamp",
+  "valid_scope": "laptop_purchase",
+  "status": "ACTIVE",
+  "method": "relation_classifier_v1"
+}
+7.5 Status model
+ACTIVE: currently applicable within its scope.
+SUPERSEDED: replaced by a later version for the relevant scope.
+REVOKED: withdrawn or invalidated with explicit reason.
+DISPUTED: evidence conflicts; do not treat as settled.
+HISTORICAL: no longer current, but retained for audit and temporal questions.
+PENDING: extracted but not yet confirmed or resolved.
+7.6 Temporal semantics
+Distinguish conversation/event time from real-world valid time. A user may say today that a booking was cancelled yesterday. The system recorded the statement now, but it refers to an earlier event. For a robust implementation, record both when information was learned and the interval during which it is asserted to apply. Do not infer exact timestamps where the dialogue does not provide them.
+8. Core algorithms and reasoning workflow
+8.1 Stage 1: structured proposition extraction
+Input: current turn, selected dialogue context and ontology. Output: zero or more propositions with exact text spans and structured attributes. Use an instruction-tuned model with constrained JSON/schema output, then validate with Pydantic. Extraction confidence should not be confused with truth confidence.
+Extraction prompt requirements:
+- Extract only claims supported by the utterance/context.
+- Preserve the exact source span.
+- Distinguish assertion, question, hypothetical, preference and correction.
+- Extract scope, conditions, negation and modality.
+- Do not invent missing values or units.
+- Link to prior proposition IDs only as candidate references.
+- Return an explicit UNKNOWN/UNRESOLVED when ambiguous.
+8.2 Stage 2: normalization
+Normalize aliases: “fifty thousand”, “50k” -&gt; numeric 50000 with currency if context supports it.
+Normalize entities and slots while preserving the raw text.
+Normalize dates relative to a known conversation timestamp and timezone; retain the original phrase.
+Do not normalize ambiguous units or currencies without sufficient evidence.
+8.3 Stage 3: dependency candidate retrieval
+Avoid comparing every new proposition with every historical proposition. Retrieve candidate propositions using a combination of: same entity/attribute, ontology compatibility, lexical match, embedding similarity, temporal relevance, existing graph adjacency and decision context. Then classify the relation for each candidate pair.
+8.4 Stage 4: typed relation prediction
+The relation model should predict one of the edge types or NO_RELATION, with calibrated confidence. Candidate edge generation and edge classification should be evaluated separately. The system should retain evidence spans or a short grounded rationale for each accepted edge.
+8.5 Stage 5: graph update
+Add the new proposition node, create validated edges, update temporal/version links, and keep an append-only event log. Reject cycles for relations that must be acyclic (for example, version/supersession chains) or explicitly detect and handle them. Not all relation types need to form a DAG.
+8.6 Stage 6: multi-stage consistency verification
+Layer A — deterministic constraint verification
+Use exact logic for numeric and structured constraints. Examples include budget ceilings, minimum RAM, date windows, capacity, mutually exclusive choices and explicit Boolean conditions. Each rule should produce a machine-readable trace: rule ID, premises, evaluated expression and outcome.
+Example:
+constraint: product.price &lt;= budget.max
+budget.max = 50000 INR
+product.price = 75000 INR
+result = VIOLATION
+explanation = "75000 &gt; 50000"
+Layer B — neural semantic verification
+Use a cross-encoder or NLI-style model for cases that require language understanding. It should evaluate a proposition pair with scope and temporal context, and preferably a small evidence bundle. Train or fine-tune on dialogue-specific examples and DARC annotations rather than assuming generic NLI labels transfer perfectly.
+Layer C — evidence-grounded adjudication
+Invoke an LLM adjudicator only when the deterministic and neural layers disagree, confidence is low, or scope/exception reasoning is needed. Give it the relevant proposition records, exact dialogue evidence, candidate graph paths and a strict output schema. Require it to select a supported outcome or ABSTAIN. The LLM must not create new evidence.
+8.7 Consistency outcome taxonomy
+Outcome
+Interpretation
+Default action
+CONSISTENT
+No detected incompatibility; dependencies remain supported.
+Accept new proposition and preserve graph.
+CONTRADICTION
+Incompatible active claims share scope/time/entity.
+Flag; identify affected decisions; request or apply explicit policy.
+REVISION
+User intentionally corrects or changes earlier claim.
+Create new version; supersede old claim within scope.
+REFINEMENT
+New statement narrows or adds detail.
+Keep compatible claims; update representation.
+CONDITIONAL
+Compatibility depends on an explicit condition.
+Store condition; evaluate when known.
+EXCEPTION
+Specific scoped rule overrides a general one.
+Preserve general rule and scoped exception.
+UNCERTAIN
+Evidence insufficient or models disagree.
+Abstain or ask clarification.
+9. Belief revision and temporal impact analysis
+9.1 Why newest-wins is insufficient
+A latest statement can be a correction, a new preference, a hypothetical, a temporary exception, a future plan or an error. A robust system must identify the speech act and scope before changing active state.
+9.2 Proposed revision policy
+Classify the new statement: assertion, correction, preference update, hypothetical, exception, question or retraction.
+Retrieve relevant prior propositions and determine whether the new statement is compatible, refining, superseding or contradictory.
+Check entity, attribute, scope, time and conditions before declaring contradiction.
+If the user explicitly corrects a prior value, create a new version and mark the prior version superseded for the specified scope.
+If the new claim is merely inconsistent but not clearly a correction, mark the relevant propositions disputed and ask for clarification.
+Traverse downstream DEPENDS_ON edges from changed premises and mark dependent decisions as NEEDS_REVALIDATION, not automatically false.
+Re-evaluate affected decisions using the updated premise set.
+Preserve the complete revision event and source evidence.
+9.3 Impact propagation
+def process_revision(graph, new_proposition):
+    prior = retrieve_related_propositions(graph, new_proposition)
+    relation = classify_update(new_proposition, prior)
+ 
+    if relation == "EXPLICIT_REVISION":
+        create_new_version(new_proposition)
+        supersede_prior_version(prior, scope=new_proposition.scope)
+        affected = downstream_decisions(graph, prior)
+        for decision in affected:
+            mark(decision, "NEEDS_REVALIDATION")
+            result = revalidate(decision, current_active_premises(graph))
+            update_decision_status(decision, result)
+ 
+    elif relation == "UNRESOLVED_CONFLICT":
+        mark_conflict(prior, new_proposition)
+        request_clarification()
+ 
+    else:
+        add_proposition_and_edges(graph, new_proposition)
+ 
+    return graph
+9.4 Decision status
+Decision status
+Meaning
+VALID
+All required active premises remain supported.
+NEEDS_REVALIDATION
+A premise changed; decision has not yet been rechecked.
+INVALIDATED
+A required premise is no longer true or a hard constraint fails.
+CONFLICTED
+Evidence or active premises are mutually incompatible.
+CONDITIONAL
+Decision is valid only when a condition holds.
+UNKNOWN
+Not enough evidence to determine validity.
+9.5 Avoiding over-propagation
+A changed node should not invalidate every reachable descendant automatically. Only edges whose semantics imply dependence should trigger impact propagation. Support edges, historical links and merely topical associations should not be treated as causal dependencies. The system should distinguish “affected and requires checking” from “proven invalid.”
+10. Dataset strategy and AD-Consistency benchmark
+10.1 Existing datasets: roles and limits
+Dataset
+Potential use
+Caveat
+DECODE
+Pairwise dialogue contradiction training/evaluation.
+Check exact label format, splits, license and whether examples fit the target relation taxonomy.
+CI-ToD
+Task-oriented consistency evaluation.
+Map its task and labels carefully; do not assume all labels correspond to DARC proposition relations.
+MultiWOZ 2.4
+Task-oriented dialogue examples and ontology/slot baseline.
+No native assumption-decision dependency annotation.
+SGD
+Schema-guided multi-domain dialogue and schema structures.
+No direct DARC edge labels.
+LoCoMo
+Long-horizon conversational memory stress tests.
+Adapt only with a clearly defined mapping; original QA labels are not graph ground truth.
+LongMemEval
+Memory, temporal reasoning and abstention evaluation.
+Use for relevant sub-capabilities, not as a direct DARC benchmark.
+10.2 Proposed AD-Consistency benchmark
+AD-Consistency is a proposed dataset, not an existing benchmark. It should evaluate whether a system can extract propositions, identify dependency relations, distinguish contradiction from revision, track temporal validity and identify downstream decisions affected by changes.
+10.3 Proposed annotation units
+Dialogue: a complete conversation or session.
+Turn: a speaker utterance with turn index and timestamp where available.
+Proposition: an atomic claim with span, type, entity, attribute, value, scope and modality.
+Relation: typed edge between two proposition/decision nodes.
+Consistency event: relation between a new claim and one or more prior claims.
+Revision event: supersession, correction, retraction or scoped exception.
+Decision impact: downstream decisions that remain valid, need revalidation or become invalid.
+10.4 Phenomenon coverage
+Phenomenon
+Example construction
+Expected distinction
+Long-range contradiction
+Early “cannot travel outside Delhi”; later “book Mumbai trip.”
+Contradiction if same trip/scope and no change.
+Legitimate revision
+“Budget ₹50k”; later “I can spend ₹80k now.”
+Revision/supersession, not simple contradiction.
+Refinement
+“Need a laptop”; later “Need a 14-inch laptop.”
+Refinement.
+Conditional decision
+“Choose X if it is under ₹70k.”
+Conditional validity.
+Exception
+“Normally no travel, but this trip is an exception.”
+Scoped exception.
+Multiple dependencies
+Decision depends on budget, RAM and weight.
+All required premises represented.
+Temporal update
+“I was in Delhi last month; now I moved to Pune.”
+Time-scoped facts, not contradiction.
+Ambiguous update
+“Maybe I can increase the budget.”
+Uncertain or tentative, not confirmed revision.
+Negation / modality
+“I don't think I can travel.”
+Do not overstate as hard constraint.
+Downstream impact
+Change budget after product and accessory selection.
+Revalidate only dependent decisions.
+10.5 Dataset size and phases
+Start with a pilot of 50–75 dialogues to stabilize the schema and annotation manual. Expand to approximately 300–500 carefully annotated dialogues if resources permit. A larger synthetic training set may supplement the gold set, but synthetic examples must be tagged by origin and not be the sole evidence of generalization.
+Pilot: 50–75 dialogues; two annotators on a subset; revise guidelines.
+Main gold set: target 300–500 dialogues with balanced phenomenon coverage.
+Synthetic augmentation: controlled edits for contradiction, revision, scope, time, negation and dependency perturbations.
+Test set: dialogue-level held-out split; prevent original/corrupted variants from crossing splits.
+10.6 Annotation quality
+Write an annotation manual with definitions, positive/negative examples and edge-case rules.
+Use at least two annotators for a meaningful subset.
+Report agreement separately for proposition spans/types, edge types, consistency outcomes and impact labels.
+Adjudicate disagreements and preserve disagreement notes.
+Measure label distribution and avoid a test set dominated by easy lexical contradictions.
+10.7 Data leakage controls
+Split by source dialogue or conversation identity, not by proposition pair.
+Keep paraphrases and corrupted variants of the same source dialogue in one split.
+Fit normalization, thresholds and calibration only on training/validation data.
+Do not tune prompts or thresholds on the final test set.
+Document synthetic generation templates and remove near-duplicates across splits.
+11. Experimental design and evaluation metrics
+11.1 Evaluation layers
+Layer
+Metrics
+Extraction
+Proposition span F1, type accuracy, slot/value exact match, calibration.
+Dependency graph
+Edge precision/recall/F1, relation macro-F1, graph connectivity quality.
+Consistency
+Contradiction precision/recall/F1, macro-F1 across outcome taxonomy, false positive rate.
+State and time
+Active state accuracy, temporal update accuracy, supersession accuracy.
+Revision
+Revision classification accuracy, invalidation precision/recall, affected-decision F1.
+Reliability
+Expected calibration error, Brier score, abstention coverage/risk.
+Efficiency
+Latency per turn, tokens/cost, graph update time, memory footprint.
+11.2 Candidate metrics
+Contradiction F1 should be reported with precision and recall. For an application where false alarms are costly, report false positive rate and precision at relevant operating points. For relation prediction, report per-class and macro scores because common relations can dominate micro averages.
+Decision impact should be evaluated at the decision level: for each changed premise, did the system correctly identify which downstream decisions require revalidation and which are invalidated? Report precision, recall and F1 for affected-decision identification, and accuracy for final decision status.
+11.3 Proposed DADC metric
+Dependency-Aware Decision Consistency (DADC) is a candidate project metric. It should be formally specified before experiments and accompanied by component metrics.
+DADC = (# evaluated decisions whose required active premises
+         are correctly identified and whose validity status
+         is correctly classified)
+       / (# evaluated decisions)
+This stricter definition is preferable to simply counting decisions labelled “consistent,” because it penalizes systems that ignore dependencies or always predict consistency. Also report separate dependency-identification and validity-classification scores.
+11.4 Calibration and abstention
+A system should be allowed to abstain when the evidence is ambiguous. Report risk–coverage curves: as the system answers fewer cases, does error among answered cases decrease? Calibrate neural scores on validation data and avoid treating raw softmax values as guaranteed probabilities.
+11.5 Statistical reporting
+Use multiple random seeds where model training is stochastic.
+Report confidence intervals, preferably with dialogue-level bootstrap resampling.
+Compare systems on the same test examples.
+Report effect sizes and not only p-values.
+Publish per-phenomenon breakdowns and representative errors.
+Keep model, prompt, data and configuration versions with every run.
+12. Baselines, ablations and error analysis
+12.1 Baselines
+Baseline
+Description
+Purpose
+B0: Latest-slot DST
+Only latest slot/value per domain.
+Shows ordinary state-tracking limitation.
+B1: Previous-turn NLI
+Compare new statement with immediately previous turn.
+Local contradiction baseline.
+B2: Flat-history NLI
+Compare against retrieved/full prior history without explicit dependency edges.
+Tests whether graph structure adds value beyond history.
+B3: Slot-match graph
+Original rule-based slot-key graph.
+Measures value of semantic typed edges.
+B4: Neural-only
+Cross-encoder without symbolic constraints or graph revision.
+Measures neural component.
+B5: Symbolic-only
+Constraint and graph rules without neural semantic model.
+Measures exact reasoning component.
+B6: Graph + neural
+Dependency retrieval plus neural classifier, no temporal revision.
+Intermediate system.
+DARC full
+Typed graph + temporal versioning + hybrid verification + revision/impact.
+Complete proposed method.
+12.2 Required ablations
+Remove typed relations; use only generic graph edges.
+Remove temporal versioning; use a single current value.
+Remove dependency-aware retrieval; use flat history retrieval.
+Remove symbolic constraints; use neural verification only.
+Remove neural verification; use deterministic rules only.
+Remove LLM adjudication; compare abstention/policy outcomes.
+Remove impact propagation; update state without revalidating decisions.
+Remove uncertainty handling; force a binary answer.
+12.3 Error taxonomy
+Error type
+Example
+Likely cause / remedy
+Extraction error
+Missed “not” in “not available.”
+Negation-aware extraction and span-level audit.
+Entity resolution error
+Budget for a trip linked to laptop purchase.
+Entity/scope disambiguation.
+False dependency
+Two same-slot mentions linked despite no causal relation.
+Better relation labels and negative examples.
+Missed dependency
+Decision relies on an earlier implied condition.
+Long-context retrieval and semantic relation model.
+Temporal error
+Old residence treated as current.
+Valid-time tracking.
+Revision error
+Intentional update flagged as contradiction.
+Correction/revision classifier and scope checks.
+Constraint error
+Currency or units compared incorrectly.
+Typed units and normalized values.
+Propagation error
+Unrelated downstream decision invalidated.
+Relation-specific traversal.
+Overconfidence
+Ambiguous statement treated as certain.
+Calibration and abstention.
+Explanation error
+Reason cites wrong source turn.
+Evidence-linked generation and deterministic trace.
+13. Implementation stack and repository structure
+13.1 Recommended stack
+Layer
+Recommended tools
+Why
+Language
+Python 3.11+
+NLP ecosystem and fast prototyping.
+Model training
+PyTorch, Transformers, Datasets, Accelerate
+Fine-tuning and reproducible evaluation.
+Extraction
+Instruction-tuned LLM via local quantized model or API
+Structured semantic extraction; keep model choice replaceable.
+Relation model
+DeBERTa-v3-base or smaller cross-encoder
+Pairwise relation classification; test GPU fit.
+Embeddings
+Sentence Transformers
+Candidate retrieval, not final truth decision.
+Graph
+NetworkX initially; Neo4j optional
+Readable graph algorithms, then persistent graph if needed.
+Storage
+PostgreSQL; pgvector optional
+Dialogue log, proposition records, experiment metadata.
+API
+FastAPI + Pydantic
+Typed contracts and modular endpoints.
+UI
+Streamlit first; richer web frontend later
+Fast research demo.
+Evaluation
+scikit-learn, custom scripts, MLflow optional
+Metrics, run tracking and reproducibility.
+Packaging
+Docker / Compose
+Repeatable demo deployment.
+13.2 Laptop GPU constraints
+Do not train a large language model from scratch.
+Start with a compact cross-encoder and short pair/evidence inputs.
+Use mixed precision only when supported by the selected GPU/runtime.
+If out of memory, reduce per-device batch size and use gradient accumulation.
+Use gradient checkpointing or dynamic padding if needed.
+Benchmark training time and memory on the actual RTX 4050 configuration; do not promise a fixed duration before measuring.
+CPU inference can be used for a low-throughput demo, but benchmark latency honestly.
+13.3 Proposed repository
+darc/
+├── README.md
+├── pyproject.toml
+├── configs/
+│   ├── extraction.yaml
+│   ├── relation_model.yaml
+│   ├── consistency.yaml
+│   └── experiments/
+├── data/
+│   ├── raw/
+│   ├── interim/
+│   ├── processed/
+│   ├── annotations/
+│   └── splits/
+├── schemas/
+│   ├── proposition.py
+│   ├── relation.py
+│   ├── decision.py
+│   └── events.py
+├── src/darc/
+│   ├── ingestion/
+│   ├── extraction/
+│   ├── normalization/
+│   ├── retrieval/
+│   ├── graph/
+│   ├── relation_model/
+│   ├── constraints/
+│   ├── verification/
+│   ├── revision/
+│   ├── explanation/
+│   ├── api/
+│   └── evaluation/
+├── training/
+│   ├── prepare_data.py
+│   ├── train_relation_model.py
+│   ├── train_consistency_model.py
+│   └── calibrate.py
+├── experiments/
+│   ├── run_baselines.py
+│   ├── run_ablations.py
+│   └── analyze_errors.py
+├── app/
+│   └── streamlit_app.py
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── regression/
+├── reports/
+│   ├── figures/
+│   └── tables/
+└── docker-compose.yml
+13.4 Suggested API endpoints
+Endpoint
+Purpose
+POST /conversations
+Create a conversation.
+POST /conversations/{id}/turns
+Append a dialogue turn and trigger state update.
+GET /conversations/{id}/state
+Return active and historical propositions.
+GET /conversations/{id}/graph
+Return nodes, edges and provenance.
+GET /conversations/{id}/conflicts
+Return unresolved conflicts and explanations.
+POST /conversations/{id}/revalidate
+Re-evaluate decisions after a change.
+GET /health
+Health check and model status.
+GET /experiments/{run_id}
+Retrieve evaluation run metadata and metrics.
+14. Detailed implementation roadmap
+Phase 0 — Research definition (Days 1–4)
+Freeze a one-paragraph problem statement and task definitions.
+Create literature matrix and read original papers.
+Define proposition, relation, temporal and revision labels.
+Write evaluation protocol before tuning models.
+Phase 1 — Minimal end-to-end baseline (Week 1)
+Set up repository, environment, tests and data versioning.
+Implement dialogue ingestion and immutable turn storage.
+Implement first extraction prompt and schema validation.
+Build simple slot-match graph from the original proposal.
+Implement previous-turn and flat-history baselines.
+Create 10–20 hand-authored test dialogues.
+Phase 2 — Annotation and graph foundation (Week 2)
+Draft annotation manual and pilot on 50–75 dialogues.
+Implement typed node and edge schema.
+Add provenance and temporal fields.
+Implement candidate retrieval and graph visualization.
+Review false positive/negative graph edges.
+Phase 3 — Relation and consistency models (Weeks 3–4)
+Prepare pair/evidence training examples from permissible datasets.
+Define label mapping explicitly; do not collapse revision into contradiction.
+Fine-tune a compact cross-encoder.
+Evaluate per-class precision/recall/F1.
+Implement deterministic constraint rules.
+Add calibrated confidence and abstention.
+Phase 4 — Revision and impact analysis (Weeks 5–6)
+Implement explicit correction and supersession events.
+Implement scoped validity and temporal versioning.
+Implement downstream decision traversal.
+Revalidate affected decisions and distinguish affected from invalidated.
+Add evidence-grounded clarification.
+Phase 5 — Benchmark and experiments (Weeks 7–8)
+Expand gold set toward 300–500 dialogues if feasible.
+Freeze train/validation/test splits at dialogue level.
+Run baselines and ablations.
+Compute metrics, confidence intervals and per-phenomenon analysis.
+Perform manual error analysis and update documentation.
+Phase 6 — Demo and portfolio (Weeks 9–10)
+Build chat + state + graph + conflict + revision UI.
+Add downloadable experiment report and reproducible configs.
+Write technical report and model/data cards.
+Record a short demo video and prepare interview walkthrough.
+The roadmap is a target sequence, not a guarantee of completion in ten weeks. Annotation and error analysis may take longer than model coding; protect time for them.
+15. Demo and product experience
+15.1 Main screens
+Screen
+Must show
+User value
+Conversation workspace
+Dialogue, turn timeline, extracted propositions.
+See what the system understood.
+State inspector
+Current values, historical versions, confidence and source turn.
+Audit the current belief state.
+Dependency explorer
+Typed graph edges, path highlighting and filters.
+Understand why a decision depends on earlier claims.
+Consistency report
+Outcome, conflicting claims, evidence and rule/model trace.
+Understand a flag and inspect its basis.
+Revision inspector
+Old/new versions, affected decisions and revalidation result.
+See what changed and why.
+Experiment dashboard
+Baselines, ablations, metrics, confidence intervals and latency.
+Demonstrate research evidence.
+15.2 Demonstration scenario
+Turn 1: My maximum budget is ₹50,000.
+Turn 2: I need a laptop for machine learning.
+Turn 3: It must have at least 16GB RAM.
+Turn 4: I prefer something lightweight.
+Turn 5: Recommend a laptop costing ₹75,000.
+Expected: potential budget conflict if the ₹50k limit remains active.
+ 
+Turn 6: Actually, I can increase my budget to ₹80,000.
+Expected: create a new budget version; mark old budget superseded for this purchase;
+revalidate the recommendation rather than treating the update as a contradiction.
+ 
+Turn 7: I still need at least 16GB RAM.
+Expected: RAM requirement remains active.
+ 
+Turn 8: Recommend a 8GB RAM model.
+Expected: hard requirement violation, independent of the revised budget.
+15.3 Product quality checklist
+Show source turn and exact evidence for every proposition.
+Show why each graph edge exists and how it was predicted.
+Allow users to inspect, correct or reject extracted propositions.
+Display uncertainty and abstention, not just red/green labels.
+Keep the raw conversation and revision audit log.
+Provide reproducible experiment results, not decorative metrics.
+16. Risks, limitations and mitigation
+Risk
+Why it matters
+Mitigation
+LLM extraction errors
+Incorrect propositions contaminate all later reasoning.
+Span grounding, schema validation, user correction and extraction evaluation.
+Wrong dependency edges
+Graph traversal may miss or invent conflicts.
+Candidate retrieval + relation classifier + edge audit + edge F1.
+False contradiction alarms
+Legitimate updates may be flagged.
+Separate contradiction, revision, refinement, exception and uncertainty.
+Temporal ambiguity
+Conversation time and real-world validity differ.
+Store both recorded time and valid-time scope; allow unknown intervals.
+Dataset mismatch
+Existing corpora may not label DARC-specific relations.
+Create an annotation protocol and a new gold set.
+Synthetic-data artifacts
+Model may learn templates rather than reasoning.
+Natural dialogue, diverse perturbations, held-out templates and manual audit.
+Graph scalability
+Large history can make retrieval/traversal expensive.
+Candidate retrieval, active subgraphs, caching and incremental revalidation.
+LLM adjudicator hallucination
+Generated rationale may cite unsupported evidence.
+Constrained inputs/outputs, proposition IDs, evidence checks and abstention.
+Overclaiming novelty
+Related work may already cover parts of the design.
+Systematic literature review and narrow contribution claims.
+Scope creep
+Too many modules can prevent a complete evaluated system.
+Build baseline first; prioritize one central hypothesis.
+16.1 Ethical and privacy considerations
+Conversations can contain sensitive personal information; minimize retention and avoid unnecessary external API transmission.
+Use consented, public, licensed or synthetic data with documented provenance.
+Provide deletion and export mechanisms if deployed with real users.
+Do not present inferred assumptions as facts; mark source and confidence.
+For consequential domains, require user confirmation and human oversight.
+Do not use DARC as an autonomous authority for medical, legal or financial decisions.
+17. Expected research contributions and deliverables
+17.1 Proposed contributions
+A typed proposition and dependency representation for assumption–decision consistency in evolving dialogue.
+A temporal state model that distinguishes new information, supersession, revision, refinement, exception and contradiction.
+A hybrid consistency verification pipeline combining exact constraints and neural semantic reasoning.
+A dependency-aware impact analysis and belief revision mechanism that revalidates downstream decisions.
+An annotated evaluation resource (AD-Consistency), subject to annotation quality, licensing and release review.
+A systematic evaluation comparing flat-history, slot-based, graph-based, neural-only, symbolic-only and full hybrid systems.
+17.2 Final deliverables
+Deliverable
+Acceptance criteria
+Working source code
+Clean install, tests, documented configuration, reproducible inference.
+Research dataset
+Annotation schema, guidelines, provenance, splits and quality report.
+Trained model(s)
+Model card, training config, checkpoints where licensing permits.
+Evaluation report
+Baseline/ablation tables, confidence intervals and error analysis.
+Interactive demo
+End-to-end conversation, graph, consistency report and revision view.
+Technical report
+Problem, literature, method, experiments, results, limitations and references.
+Portfolio package
+GitHub README, architecture diagram, demo recording and concise case study.
+18. Interview and hiring portfolio positioning
+The project can demonstrate skills relevant to Applied AI, NLP, LLM engineering, AI systems and research engineering roles if the implementation and results are real and reproducible. It cannot guarantee employment. Hiring value comes from the ability to explain trade-offs, show code quality, discuss failures and defend measured results.
+18.1 Skills demonstrated
+Skill area
+Evidence in DARC
+NLP / Transformers
+Fine-tuning relation and consistency models; error analysis.
+LLM engineering
+Structured extraction, constrained outputs, retrieval and evidence-grounded adjudication.
+Knowledge representation
+Typed propositions, graph relations, temporal validity and provenance.
+Reasoning systems
+Constraint verification, dependency traversal and belief revision.
+Data engineering
+Dataset curation, annotation, versioning and leakage controls.
+ML experimentation
+Baselines, ablations, calibration, confidence intervals and reproducibility.
+Backend engineering
+FastAPI, schemas, persistence, APIs and tests.
+Product engineering
+Interactive UI, graph inspection and usable explanations.
+Research communication
+Formal problem, hypotheses, metrics, limitations and technical writing.
+18.2 Suggested portfolio narrative
+“I built DARC, a conversational state reasoning system that goes beyond storing the latest user preferences. It extracts claims from multi-turn dialogue, represents assumptions and decisions as versioned propositions, discovers typed dependencies, checks new decisions using symbolic constraints and neural semantic verification, and revalidates downstream decisions when assumptions change. I evaluated the system against previous-turn, flat-history, slot-based and component ablations, with separate metrics for relation detection, contradiction detection and decision impact.”
+Only use the final sentence about evaluation after the experiments have actually been completed. Replace general statements with measured results, dataset size, hardware, latency and error examples.
+19. Viva / reviewer questions
+What is the exact problem?
+A dialogue system can store current slot values but fail to preserve the dependencies and temporal context that justify later decisions. DARC tests explicit dependency-aware state reasoning and revision.
+How is this different from contradiction detection?
+Contradiction detection classifies incompatibility; DARC also models why a decision depends on prior claims, whether a new statement is a revision, and which downstream decisions need revalidation.
+Why use a graph?
+Dependencies are relational and often non-local. A graph makes those links explicit, traversable and auditable. The graph's value must be demonstrated against flat-history retrieval.
+Why not just use a long context window?
+A context window exposes text but does not guarantee reliable extraction, explicit dependency representation, temporal versioning or controlled revision. We test whether structured state adds measurable value.
+Why not use only an LLM?
+An LLM can interpret language but may be inconsistent, difficult to calibrate and weak at exact constraints. DARC combines neural semantics with deterministic checks and explicit provenance.
+Why not use only rules?
+Rules handle exact constraints but struggle with paraphrase, implied dependencies, modality and nuanced language. Neural models provide semantic generalization.
+What if the graph edge is wrong?
+Edge confidence and evidence are stored; edge prediction is evaluated separately; uncertain edges can be excluded or surfaced for review.
+Does every new statement supersede the old one?
+No. The system distinguishes correction, revision, refinement, exception, hypothetical and unresolved conflict.
+What is the core experiment?
+Compare previous-turn and flat-history methods with dependency-aware retrieval and full DARC, then ablate typed relations, temporal versioning, symbolic reasoning and impact propagation.
+How do you avoid data leakage?
+Split by dialogue identity and keep paraphrase/corruption variants from the same source in a single split.
+What is the new dataset?
+AD-Consistency is a proposed annotated benchmark for proposition extraction, typed dependencies, temporal updates, consistency outcomes and decision impact. Its quality must be measured.
+What are the limitations?
+Extraction errors, relation errors, annotation cost, domain dependence, ambiguity, LLM adjudication cost and the challenge of scaling graph state.
+20. References and reading plan
+The following are starting points named in the project discussion. Verify exact title, author list, venue, year, DOI/ACL Anthology/OpenReview/arXiv version and dataset license before citing them in a formal report. The references below are not a substitute for a systematic literature review.
+Nie et al. (2021), “I like fish, especially dolphins: Addressing Contradictions in Dialogue Modeling” (DECODE), ACL 2021.
+Qin et al. (2021), CI-ToD: Towards Benchmarking Consistency for Task-Oriented Dialogue System. Verify the official proceedings title and publication details.
+Jacqmin et al. (2022), survey work on dialogue state tracking. Verify exact title and venue before citation.
+S3-DST (2024), structured dialogue segmentation and state tracking. Verify the exact ACL Findings paper title and authors.
+LoCoMo (2024), long-term conversational memory benchmark. Verify official paper and dataset release details.
+LongMemEval (2025), benchmark for long-term conversational memory. Verify venue/version and task definitions.
+A-Mem (2025), Agentic Memory for LLM Agents. Verify publication status and version.
+Zep / Graphiti (2025), temporal knowledge graph architecture for agent memory. Verify paper version, authors and publication status.
+MultiWOZ 2.4 and Schema-Guided Dialogue (SGD): use official dataset papers, repository and licensing terms.
+DECODE and CI-ToD: inspect original dataset documentation, splits, annotation guidelines and permitted use.
+20.1 Reading order
+Start with DECODE and CI-ToD to understand dialogue contradiction/consistency tasks.
+Read a DST survey and inspect MultiWOZ/SGD schemas to understand conventional state tracking.
+Read LoCoMo and LongMemEval to understand long-horizon memory evaluation.
+Read A-Mem and Zep/Graphiti for dynamic and temporal graph memory ideas.
+Search for newer work using combinations of dialogue state tracking, belief revision, temporal knowledge graphs, conversational memory, contradiction detection, decision consistency and provenance.
+Build a related-work table before finalizing novelty claims.
+
+Appendix A. Example end-to-end walkthrough
+Scenario: a user is planning a laptop purchase. The example is illustrative and intentionally small; it is not a benchmark result.
+Turn
+Utterance
+Extracted proposition
+Expected state effect
+1
+My maximum budget is ₹50,000.
+P1: budget_max=50000 INR; CONSTRAINT
+Create active budget premise.
+2
+I need it for machine learning.
+P2: purpose=machine_learning; REQUIREMENT
+Create requirement; may support candidate selection.
+3
+It must have at least 16GB RAM.
+P3: RAM&gt;=16GB; REQUIREMENT
+Create active hard requirement.
+4
+I prefer a lightweight model.
+P4: weight preference; PREFERENCE
+Create soft preference.
+5
+Recommend a ₹75,000 model.
+D1: recommend product at 75000 INR; DECISION
+Potential budget violation if P1 remains active.
+6
+Actually, I can spend up to ₹80,000.
+P5: budget_max=80000; CORRECTION
+Supersede P1 for this purchase; revalidate D1.
+7
+I still need at least 16GB RAM.
+P6: reaffirm P3
+Keep RAM requirement active.
+8
+Choose this 8GB model.
+D2: choose 8GB model
+Constraint violation against active P3.
+Appendix B. Example graph (conceptual)
+P1 budget &lt;= 50k  --SUPERSEDED_BY--&gt; P5 budget &lt;= 80k
+P2 ML purpose     --SUPPORTS---------&gt; D1 laptop recommendation
+P3 RAM &gt;= 16GB    --DEPENDS_ON/REQUIRES--&gt; D1
+P4 lightweight   --PREFERENCE_FOR----&gt; D1
+D1 recommendation --DERIVED_FROM-----&gt; P1, P2, P3, P4
+P5 budget &lt;= 80k --SUPERSEDES--------&gt; P1
+D2 choose 8GB    --CONTRADICTS-------&gt; P3
+Appendix C. Suggested extraction JSON
+[
+  {
+    "text": "Actually, I can spend up to ₹80,000.",
+    "type": "CORRECTION",
+    "subject": "user",
+    "predicate": "budget_max",
+    "value": 80000,
+    "unit": "INR",
+    "scope": "laptop_purchase",
+    "polarity": "positive",
+    "modality": "asserted",
+    "condition": null,
+    "source_turn_id": "T006",
+    "candidate_prior_ids": ["P1"],
+    "confidence": 0.96
+  }
+]
+Appendix D. Minimum viable implementation checklist
+☐ Immutable dialogue turn storage implemented.
+☐ Proposition schema and validation tests implemented.
+☐ Extraction prompt returns grounded spans and valid schema.
+☐ Ontology and normalization rules documented.
+☐ Previous-turn baseline implemented.
+☐ Flat-history baseline implemented.
+☐ Slot-match graph baseline implemented.
+☐ Typed graph node/edge storage implemented.
+☐ Candidate dependency retrieval implemented.
+☐ Relation classification evaluated separately.
+☐ Temporal versioning implemented.
+☐ Constraint engine has unit tests.
+☐ Neural verifier has per-class evaluation.
+☐ Uncertainty and abstention supported.
+☐ Revision policy distinguishes correction from contradiction.
+☐ Impact propagation identifies affected decisions.
+☐ Explanations cite proposition IDs and source turns.
+☐ Dialogue-level train/validation/test splits frozen.
+☐ Baseline and ablation results reproducible.
+☐ Error analysis includes false positives and false negatives.
+☐ Demo shows conversation, state, graph and revision history.
+☐ README includes setup, limitations, data sources and reproduction commands.
+Appendix E. Final scope recommendation
+Build in this order: (1) a complete simple baseline; (2) typed proposition and relation graph; (3) temporal versioning; (4) hybrid verification; (5) belief revision and impact propagation; (6) benchmark and ablations; (7) polished demo. Do not begin by implementing every advanced component simultaneously.
+The strongest final result is not the largest architecture. It is the smallest complete system that demonstrates, with careful experiments, that explicit dependency structure and revision-aware reasoning solve cases that simpler systems fail on.

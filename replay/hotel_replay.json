@@ -1,0 +1,17 @@
+[
+  {"user": "I need a hotel in Cambridge.",
+   "ops": [{"op": "ADD_ASSUMPTION", "id": "A1", "label": "location", "value": "Cambridge"}]},
+  {"user": "My budget is £100 per night.",
+   "ops": [
+     {"op": "ADD_ASSUMPTION", "id": "A2", "label": "budget", "value": 100},
+     {"op": "ADD_DECISION", "id": "D1", "label": "Search Hotels (≤ £100)", "value": 100,
+      "depends_on": ["A1", "A2"], "constraints": []}
+   ]},
+  {"user": "Actually, I can spend up to £150.",
+   "ops": [
+     {"op": "REVISE", "id": "A2", "value": 150},
+     {"op": "ADD_DECISION", "id": "D2", "label": "Search Hotels (≤ £150)", "value": 150,
+      "depends_on": ["A1", "A2"], "constraints": []}
+   ]}
+]
+

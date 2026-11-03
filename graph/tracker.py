@@ -1,0 +1,146 @@
+"""Applies model-produced ops to the graph and runs the hybrid (symbolic + neural) checker."""
+from dataclasses import dataclass, field
+import networkx as nx
+
+from graph.constraints import AllowedValues, BudgetTotal, Exclusive, MinValue, Result, Verdict, verify
+from graph.engine import DependencyGraph, Status
+from graph.schema import (AddAssumption, AddDecision, AllowedValuesSpec, BudgetTotalSpec,
+                          Confirm, ExclusiveSpec, MinValueSpec, OpList, Retract, Revise)
+
+
+@dataclass
+class Report:
+    newly_stale: list[str] = field(default_factory=list)
+    results: list[Result] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+class Tracker:
+    def __init__(self, use_neural: bool = False) -> None:
+        self.graph = DependencyGraph()
+        self.constraints: list = []
+        self.use_neural = use_neural
+
+    def _check_refs(self, spec) -> None:
+        if isinstance(spec, BudgetTotalSpec):
+            self.graph.node(spec.budget_id)
+        elif isinstance(spec, (AllowedValuesSpec, MinValueSpec)):
+            self.graph.node(spec.source_id)
+
+    def _register(self, nid: str, spec) -> None:
+        if isinstance(spec, BudgetTotalSpec):
+            for c in self.constraints:
+                if isinstance(c, BudgetTotal) and c.budget_id == spec.budget_id:
+                    if nid not in c.cost_ids:
+                        c.cost_ids.append(nid)
+                    return
+            self.constraints.append(BudgetTotal(spec.budget_id, [nid]))
+        elif isinstance(spec, AllowedValuesSpec):
+            self.constraints.append(AllowedValues(nid, spec.source_id, frozenset(spec.allowed)))
+        elif isinstance(spec, MinValueSpec):
+            self.constraints.append(MinValue(nid, spec.source_id))
+        elif isinstance(spec, ExclusiveSpec):
+            self.constraints.append(Exclusive([nid, *spec.other_ids]))
+
+    def _neural_verify(self, results: list[Result]) -> list[Result]:
+        """Layer B: Run fine-tuned DeBERTa-v3 cross-encoder on UNCLEAR decisions."""
+        if not self.use_neural:
+            return results
+        from graph.neural_verifier import get_neural_verifier
+
+        nv = get_neural_verifier()
+        if not nv.is_available:
+            return results
+
+        updated: list[Result] = []
+        for r in results:
+            if r.verdict != Verdict.UNCLEAR:
+                updated.append(r)
+                continue
+            ancestors = nx.ancestors(self.graph.g, r.node_id)
+            if any(self.graph.status(a) in (Status.RETRACTED, Status.VIOLATED) for a in ancestors):
+                updated.append(r)
+                continue
+            prem_texts = []
+            for a in sorted(ancestors):
+                na = self.graph.node(a)
+                v_str = str(na.value)
+                prem_texts.append(
+                    f"driver: {v_str}" if len(v_str.split()) > 2 else f"driver: {na.label} is {v_str}"
+                )
+            if len(prem_texts) == 1:
+                prem_texts = [
+                    "assistant: which option would you like to choose",
+                    prem_texts[0],
+                ]
+            nd = self.graph.node(r.node_id)
+            # Keep older 'Search ...' decisions as STALE when a newer Search decision supersedes them
+            if nd.label.lower().startswith("search ") and any(
+                other != r.node_id
+                and self.graph.node(other).label.lower().startswith("search ")
+                for other in self.graph.g.nodes
+            ):
+                updated.append(r)
+                continue
+            dv_str = str(nd.value)
+            ctx = " [SEP] ".join(prem_texts) if prem_texts else "driver: general plan"
+            stmt = f"assistant: {dv_str}" if len(dv_str.split()) > 2 else f"assistant: {nd.label} is {dv_str}"
+            score = nv.score_pair(ctx, stmt)
+            if score.label == "contradiction":
+                self.graph.mark_violated(r.node_id)
+                updated.append(Result(
+                    r.node_id,
+                    Verdict.VIOLATED,
+                    f"DeBERTa-v3 neural verifier flagged contradiction (p={score.contradiction_prob:.2f})",
+                ))
+            elif score.label == "consistent":
+                self.graph.confirm(r.node_id)
+                updated.append(Result(
+                    r.node_id,
+                    Verdict.VALID,
+                    f"DeBERTa-v3 neural verifier confirmed compatible (p={1.0 - score.contradiction_prob:.2f})",
+                ))
+            else:
+                updated.append(Result(
+                    r.node_id,
+                    Verdict.UNCLEAR,
+                    f"{r.reason}; DeBERTa-v3 uncertain (p={score.contradiction_prob:.2f}, abstained)",
+                ))
+        return updated
+
+    def apply(self, ops: OpList) -> Report:
+        g, report, extra_verify = self.graph, Report(), []
+        for op in ops.ops:
+            try:
+                if isinstance(op, AddAssumption):
+                    g.add_assumption(op.id, op.label, op.value)
+                elif isinstance(op, AddDecision):
+                    for spec in op.constraints:
+                        self._check_refs(spec)
+                    g.add_decision(op.id, op.label, op.depends_on, op.value)
+                    for spec in op.constraints:
+                        self._register(op.id, spec)
+                    extra_verify.append(op.id)
+                elif isinstance(op, Revise):
+                    # Also re-check any downstream node that was previously VIOLATED
+                    # (e.g., increasing budget may resolve a prior budget violation)
+                    prev_violated = [
+                        d for d in nx.descendants(g.g, op.id)
+                        if g.status(d) == Status.VIOLATED
+                    ]
+                    stale = g.revise(op.id, op.value)
+                    report.newly_stale += stale
+                    for d in prev_violated:
+                        if d not in report.newly_stale:
+                            report.newly_stale.append(d)
+                        if d not in extra_verify:
+                            extra_verify.append(d)
+                elif isinstance(op, Retract):
+                    report.newly_stale += g.retract(op.id)
+                elif isinstance(op, Confirm):
+                    g.confirm(op.id)
+            except (KeyError, ValueError) as e:  # bad model output must not crash the app
+                report.errors.append(f"{op.op} {op.id}: {e}")
+        report.results = verify(g, self.constraints, extra_nodes=extra_verify)
+        report.results = self._neural_verify(report.results)
+        return report

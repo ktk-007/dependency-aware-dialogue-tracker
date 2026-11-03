@@ -1,0 +1,73 @@
+[
+  {
+    "user": "My maximum budget is ₹50,000.",
+    "ops": [
+      {"op": "ADD_ASSUMPTION", "id": "A1", "label": "budget", "value": 50000}
+    ],
+    "comment": "Turn 1: Create active budget premise (50,000 INR)"
+  },
+  {
+    "user": "I need a laptop for machine learning.",
+    "ops": [
+      {"op": "ADD_ASSUMPTION", "id": "A2", "label": "purpose", "value": "machine_learning"}
+    ],
+    "comment": "Turn 2: Create requirement (purpose = machine_learning)"
+  },
+  {
+    "user": "It must have at least 16GB RAM.",
+    "ops": [
+      {"op": "ADD_ASSUMPTION", "id": "A3", "label": "min_ram_gb", "value": 16}
+    ],
+    "comment": "Turn 3: Create hard requirement (RAM >= 16GB)"
+  },
+  {
+    "user": "I prefer something lightweight.",
+    "ops": [
+      {"op": "ADD_ASSUMPTION", "id": "A4", "label": "preference", "value": "lightweight"}
+    ],
+    "comment": "Turn 4: Create soft preference"
+  },
+  {
+    "user": "Recommend a laptop costing ₹75,000.",
+    "ops": [
+      {
+        "op": "ADD_DECISION",
+        "id": "D1",
+        "label": "laptop recommendation",
+        "value": 75000,
+        "depends_on": ["A1", "A2", "A3", "A4"],
+        "constraints": [{"type": "budget_total", "budget_id": "A1"}]
+      }
+    ],
+    "comment": "Turn 5: Violates active 50k budget limit (75000 > 50000)"
+  },
+  {
+    "user": "Actually, I can increase my budget to ₹80,000.",
+    "ops": [
+      {"op": "REVISE", "id": "A1", "value": 80000}
+    ],
+    "comment": "Turn 6: Legitimate revision — supersedes 50k budget and revalidates D1 (75k <= 80k)"
+  },
+  {
+    "user": "I still need at least 16GB RAM.",
+    "ops": [
+      {"op": "CONFIRM", "id": "A3"}
+    ],
+    "comment": "Turn 7: Reaffirm active RAM requirement"
+  },
+  {
+    "user": "Choose this 8GB RAM model.",
+    "ops": [
+      {
+        "op": "ADD_DECISION",
+        "id": "D2",
+        "label": "8GB laptop model",
+        "value": 8,
+        "depends_on": ["A3", "A1"],
+        "constraints": [{"type": "min_value", "source_id": "A3"}]
+      }
+    ],
+    "comment": "Turn 8: Hard requirement violation against active A3 (8 < 16)"
+  }
+]
+

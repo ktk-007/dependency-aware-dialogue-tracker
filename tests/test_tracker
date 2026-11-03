@@ -1,0 +1,61 @@
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from graph.constraints import BudgetTotal, Verdict
+from graph.engine import Status
+from graph.scenario import TURNS
+from graph.schema import parse_ops
+from graph.tracker import Tracker
+
+
+def run(t, ops):
+    return t.apply(parse_ops(json.dumps({"ops": ops})))
+
+
+def verdicts(report):
+    return {r.node_id: r.verdict for r in report.results}
+
+
+def test_full_scenario():
+    t, reports = Tracker(), []
+    for _, ops in TURNS:
+        reports.append(run(t, ops))
+    assert all(not r.errors for r in reports)
+    assert verdicts(reports[4]) == {"D1": Verdict.VALID, "D2": Verdict.VALID}
+    assert verdicts(reports[5]) == {"D4": Verdict.VIOLATED}
+    assert verdicts(reports[6]) == {"D1": Verdict.VALID, "D3": Verdict.VIOLATED}
+    g = t.graph
+    assert g.value("A1") == 30000 and g.value("A2") == "May"
+    assert g.status("D1") == Status.ACTIVE and g.status("D2") == Status.ACTIVE
+    assert g.status("D3") == Status.VIOLATED and g.status("D4") == Status.RETRACTED
+
+
+def test_unknown_dependency_is_reported_not_raised():
+    t = Tracker()
+    rep = run(t, [{"op": "ADD_DECISION", "id": "D9", "label": "x", "depends_on": ["Z"]}])
+    assert rep.errors and "D9" not in t.graph.g
+
+
+def test_unknown_constraint_reference_is_reported():
+    t = Tracker()
+    rep = run(t, [{"op": "ADD_DECISION", "id": "D1", "label": "x",
+                   "constraints": [{"type": "allowed_values", "source_id": "A9", "allowed": ["a"]}]}])
+    assert rep.errors and "D1" not in t.graph.g
+
+
+def test_invalid_op_rejected_by_schema():
+    with pytest.raises(ValidationError):
+        parse_ops('{"ops": [{"op": "DELETE_EVERYTHING", "id": "A1"}]}')
+
+
+def test_budget_constraints_merge_into_one_group():
+    t = Tracker()
+    run(t, [{"op": "ADD_ASSUMPTION", "id": "A1", "label": "budget", "value": 50000}])
+    for nid in ("D1", "D2"):
+        run(t, [{"op": "ADD_DECISION", "id": nid, "label": nid, "value": 1000,
+                 "depends_on": ["A1"],
+                 "constraints": [{"type": "budget_total", "budget_id": "A1"}]}])
+    groups = [c for c in t.constraints if isinstance(c, BudgetTotal)]
+    assert len(groups) == 1 and groups[0].cost_ids == ["D1", "D2"]

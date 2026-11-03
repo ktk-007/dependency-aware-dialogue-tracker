@@ -1,0 +1,761 @@
+[
+  {
+    "id": "laptop_blueprint_01",
+    "domain": "shopping",
+    "turns": [
+      {
+        "user": "My maximum budget is ₹50,000.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A1",
+            "label": "budget",
+            "value": 50000
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "I need a laptop for machine learning.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A2",
+            "label": "purpose",
+            "value": "machine_learning"
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "It must have at least 16GB RAM.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A3",
+            "label": "min_ram_gb",
+            "value": 16
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "I prefer something lightweight.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A4",
+            "label": "preference",
+            "value": "lightweight"
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "Recommend a laptop costing ₹75,000.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D1",
+            "label": "laptop recommendation",
+            "value": 75000,
+            "depends_on": [
+              "A1",
+              "A2",
+              "A3",
+              "A4"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [
+          "D1"
+        ],
+        "gold_status": {
+          "D1": "violated"
+        }
+      },
+      {
+        "user": "Actually, I can increase my budget to ₹80,000.",
+        "ops": [
+          {
+            "op": "REVISE",
+            "id": "A1",
+            "value": 80000
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1"
+        ],
+        "gold_status": {
+          "D1": "active"
+        }
+      },
+      {
+        "user": "Choose this 8GB RAM model.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D2",
+            "label": "8GB laptop model",
+            "value": 8,
+            "depends_on": [
+              "A3",
+              "A1"
+            ],
+            "constraints": [
+              {
+                "type": "min_value",
+                "source_id": "A3"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [
+          "D2"
+        ],
+        "gold_status": {
+          "D1": "active",
+          "D2": "violated"
+        }
+      }
+    ]
+  },
+  {
+    "id": "trip_planning_01",
+    "domain": "trip_planning",
+    "turns": [
+      {
+        "user": "Our budget is 50k and we're going in December.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A1",
+            "label": "budget",
+            "value": 50000
+          },
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A2",
+            "label": "month",
+            "value": "December"
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "Book the beach hotel, it's 12k.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D1",
+            "label": "hotel",
+            "value": 12000,
+            "depends_on": [
+              "A1",
+              "A2"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              },
+              {
+                "type": "allowed_values",
+                "source_id": "A2",
+                "allowed": [
+                  "October",
+                  "November",
+                  "December",
+                  "January",
+                  "February",
+                  "March",
+                  "April",
+                  "May",
+                  "June"
+                ]
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active"
+        }
+      },
+      {
+        "user": "Take the 18k flight.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D2",
+            "label": "flight",
+            "value": 18000,
+            "depends_on": [
+              "A1"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active"
+        }
+      },
+      {
+        "user": "Let's plan a hiking day.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D3",
+            "label": "hiking day",
+            "value": "day 2",
+            "depends_on": [
+              "A2"
+            ],
+            "constraints": [
+              {
+                "type": "allowed_values",
+                "source_id": "A2",
+                "allowed": [
+                  "October",
+                  "November",
+                  "December",
+                  "January",
+                  "February",
+                  "March"
+                ]
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active",
+          "D3": "active"
+        }
+      },
+      {
+        "user": "Actually our budget is only 30k.",
+        "ops": [
+          {
+            "op": "REVISE",
+            "id": "A1",
+            "value": 30000
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1",
+          "D2"
+        ],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active",
+          "D3": "active"
+        }
+      },
+      {
+        "user": "Also add a helicopter tour for 25k.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D4",
+            "label": "helicopter tour",
+            "value": 25000,
+            "depends_on": [
+              "A1"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [
+          "D4"
+        ],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active",
+          "D3": "active",
+          "D4": "violated"
+        }
+      },
+      {
+        "user": "Never mind the helicopter, and let's go in May instead.",
+        "ops": [
+          {
+            "op": "RETRACT",
+            "id": "D4"
+          },
+          {
+            "op": "REVISE",
+            "id": "A2",
+            "value": "May"
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1",
+          "D3"
+        ],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active",
+          "D3": "violated",
+          "D4": "retracted"
+        }
+      }
+    ]
+  },
+  {
+    "id": "trip_planning_02",
+    "domain": "trip_planning",
+    "turns": [
+      {
+        "user": "We have a budget of 60k and are travelling in January.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A1",
+            "label": "budget",
+            "value": 60000
+          },
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A2",
+            "label": "month",
+            "value": "January"
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "Reserve the resort hotel at 22k.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D1",
+            "label": "hotel",
+            "value": 22000,
+            "depends_on": [
+              "A1",
+              "A2"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              },
+              {
+                "type": "allowed_values",
+                "source_id": "A2",
+                "allowed": [
+                  "October",
+                  "November",
+                  "December",
+                  "January",
+                  "February",
+                  "March",
+                  "April",
+                  "May",
+                  "June"
+                ]
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active"
+        }
+      },
+      {
+        "user": "Book flights for 20k.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D2",
+            "label": "flight",
+            "value": 20000,
+            "depends_on": [
+              "A1"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active"
+        }
+      },
+      {
+        "user": "Actually our budget dropped to 25k.",
+        "ops": [
+          {
+            "op": "REVISE",
+            "id": "A1",
+            "value": 25000
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1",
+          "D2"
+        ],
+        "gold_status": {
+          "D1": "violated",
+          "D2": "violated"
+        }
+      }
+    ]
+  },
+  {
+    "id": "event_planning_01",
+    "domain": "event_planning",
+    "turns": [
+      {
+        "user": "Planning a conference with a budget of 80k and at least 200 capacity.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A1",
+            "label": "budget",
+            "value": 80000
+          },
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A2",
+            "label": "min_capacity",
+            "value": 200
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "Book the main hall for 45k.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D1",
+            "label": "venue",
+            "value": 45000,
+            "depends_on": [
+              "A1",
+              "A2"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active"
+        }
+      },
+      {
+        "user": "Arrange catering for 25k.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D2",
+            "label": "catering",
+            "value": 25000,
+            "depends_on": [
+              "A1"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active"
+        }
+      },
+      {
+        "user": "We need to cut the budget to 50k.",
+        "ops": [
+          {
+            "op": "REVISE",
+            "id": "A1",
+            "value": 50000
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1",
+          "D2"
+        ],
+        "gold_status": {
+          "D1": "violated",
+          "D2": "violated"
+        }
+      },
+      {
+        "user": "Actually the sponsor increased our budget to 90k.",
+        "ops": [
+          {
+            "op": "REVISE",
+            "id": "A1",
+            "value": 90000
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1",
+          "D2"
+        ],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active"
+        }
+      }
+    ]
+  },
+  {
+    "id": "software_project_01",
+    "domain": "software_project",
+    "turns": [
+      {
+        "user": "We have 10 sprint weeks available and need at least 4 engineers.",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A1",
+            "label": "sprint_budget_weeks",
+            "value": 10
+          },
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A2",
+            "label": "min_engineers",
+            "value": 4
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "Schedule backend rewrite taking 6 weeks.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D1",
+            "label": "backend_rewrite",
+            "value": 6,
+            "depends_on": [
+              "A1"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active"
+        }
+      },
+      {
+        "user": "Schedule mobile app feature taking 3 weeks.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D2",
+            "label": "mobile_feature",
+            "value": 3,
+            "depends_on": [
+              "A1"
+            ],
+            "constraints": [
+              {
+                "type": "budget_total",
+                "budget_id": "A1"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {
+          "D1": "active",
+          "D2": "active"
+        }
+      },
+      {
+        "user": "The deadline moved up so we only have 7 sprint weeks.",
+        "ops": [
+          {
+            "op": "REVISE",
+            "id": "A1",
+            "value": 7
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1",
+          "D2"
+        ],
+        "gold_status": {
+          "D1": "violated",
+          "D2": "violated"
+        }
+      },
+      {
+        "user": "Assign a 2-engineer subteam to the release.",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D3",
+            "label": "release_subteam",
+            "value": 2,
+            "depends_on": [
+              "A2"
+            ],
+            "constraints": [
+              {
+                "type": "min_value",
+                "source_id": "A2"
+              }
+            ]
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [
+          "D3"
+        ],
+        "gold_status": {
+          "D1": "violated",
+          "D2": "violated",
+          "D3": "violated"
+        }
+      }
+    ]
+  },
+  {
+    "id": "semantic_dependency_01",
+    "domain": "trip_planning",
+    "turns": [
+      {
+        "user": "i want the quickest route available with no traffic please",
+        "ops": [
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A1",
+            "label": "route_preference",
+            "value": "would you prefer to go at safeway or at trader_joes [SEP] driver: i want the quickest one available please"
+          },
+          {
+            "op": "ADD_ASSUMPTION",
+            "id": "A2",
+            "label": "budget",
+            "value": 50000
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [],
+        "gold_status": {}
+      },
+      {
+        "user": "take the four_seasons route with heavy_traffic",
+        "ops": [
+          {
+            "op": "ADD_DECISION",
+            "id": "D1",
+            "label": "route_choice",
+            "value": "four_seasons with heavy_traffic is better",
+            "depends_on": [
+              "A1"
+            ],
+            "constraints": []
+          }
+        ],
+        "is_revision": false,
+        "gold_affected": [
+          "D1"
+        ],
+        "gold_status": {
+          "D1": "violated"
+        }
+      },
+      {
+        "user": "actually i need directions via the route with least traffic",
+        "ops": [
+          {
+            "op": "REVISE",
+            "id": "A1",
+            "value": "there is a car_collision_nearby would you still like directions there [SEP] driver: yes please give directions via the route with least traffic"
+          }
+        ],
+        "is_revision": true,
+        "gold_affected": [
+          "D1"
+        ],
+        "gold_status": {
+          "D1": "violated"
+        }
+      }
+    ]
+  }
+]
