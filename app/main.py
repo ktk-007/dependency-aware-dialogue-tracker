@@ -21,8 +21,9 @@ import streamlit.components.v1 as components
 
 from app.analysis import answer_historical_query, belief_rows, detect_domain, evaluate_candidates_summary, fmt_value, impact, revision_pairs
 from app.ask_policy import Policy, decide, format_question
+from app.dialogue_manager import generate_turn_response
 from app.extractor import extract
-from app.graph_component import render_graph
+from app.graph_component import DEFAULT_GRAPH_HEIGHT, EXPANDED_GRAPH_HEIGHT, LayoutStore, render_graph
 from app.ui_style import CSS
 from graph.constraints import Verdict
 from graph.neural_verifier import DEFAULT_CKPT
@@ -38,10 +39,12 @@ REPLAY_FILES = {
 EVAL_RESULTS_PATH = ROOT / "eval" / "results.json"
 STATUS_COLOR = {
     "active": "#43a35a",
+    "selected": "#15803d",
     "candidate": "#8b5cf6",
     "question": "#ca8a04",
     "tentative": "#64748b",
     "uncertain": "#d97706",
+    "disputed": "#ea580c",
     "needs_revalidation": "#e05252",
     "conflicted": "#dc2626",
     "stale": "#e05252",
@@ -60,11 +63,12 @@ DATASET_INFO = {
 
 # ───────────────────────── state ─────────────────────────
 def _new_conv() -> dict:
+    cid = uuid.uuid4().hex[:6]
     return {
-        "id": uuid.uuid4().hex[:6], "title": "New conversation", "domain": "General",
+        "id": cid, "title": "New conversation", "domain": "General",
         "dataset": "—", "tracker": Tracker(use_neural=True), "messages": [], "changed": [],
         "prev_view": {}, "events": [], "actions": [], "verdicts": {}, "replay_idx": 0,
-        "titled": False,
+        "titled": False, "layout_store": LayoutStore(graph_id=cid),
     }
 
 
@@ -76,6 +80,8 @@ def _init_state() -> None:
         ss.active = c["id"]
     ss.setdefault("view", "Chat")
     ss.setdefault("tracking", True)
+    ss.setdefault("debug_mode", False)
+    ss.setdefault("expand_graph", False)
     ss.setdefault("datasets", ["MultiWOZ 2.4", "DECODE", "CI-ToD"])
     ss.setdefault("analysis_section", "Impact Analysis")
     ss.setdefault("replay_name", list(REPLAY_FILES)[0])
@@ -133,20 +139,23 @@ def _msg_html(m: dict) -> str:
     if m["role"] == "user":
         return H(f"<div class='row user'><div class='bub user'>{esc(m['content'])}"
                  f"<span class='ts'>{m['time']}</span></div><div class='av'>U</div></div>")
+    debug_on = bool(st.session_state.get("debug_mode", False))
     body = ""
-    if m.get("text"):
-        body += f"<div>{esc(m['text'])}</div>"
-    for b in m.get("banners", []):
-        icon = {"warn": "⚠️", "bad": "⛔", "ok": "✅"}[b["kind"]]
-        body += f"<div class='banner {b['kind']}'>{icon} {esc(b['text'])}</div>"
-    for c in m.get("chips", []):
-        cls = "" if c["status"] == "active" else " stale"
-        mark = "✅" if c["status"] == "active" else "⚠️"
-        body += (f"<details class='dec{cls}'><summary>{mark} {esc(c['title'])}</summary>"
-                 f"<div>Status: {c['status']} · depends on: {esc(c['deps'])}</div>"
-                 f"<div>{esc(c['reason'])}</div></details>")
-    if m.get("question"):
-        body += f"<div style='margin-top:6px'>{esc(m['question'])}</div>"
+    display_text = m.get("debug_text") if (debug_on and m.get("debug_text")) else m.get("text", "")
+    if display_text:
+        body += f"<div>{esc(display_text)}</div>"
+    if debug_on:
+        for b in m.get("banners", []):
+            icon = {"warn": "⚠️", "bad": "⛔", "ok": "✅"}[b["kind"]]
+            body += f"<div class='banner {b['kind']}'>{icon} {esc(b['text'])}</div>"
+        for c in m.get("chips", []):
+            cls = "" if c["status"] == "active" else " stale"
+            mark = "✅" if c["status"] == "active" else "⚠️"
+            body += (f"<details class='dec{cls}'><summary>{mark} {esc(c['title'])}</summary>"
+                     f"<div>Status: {c['status']} · depends on: {esc(c['deps'])}</div>"
+                     f"<div>{esc(c['reason'])}</div></details>")
+        if m.get("question"):
+            body += f"<div style='margin-top:6px'>{esc(m['question'])}</div>"
     return H(f"<div class='row'><div class='av'>🤖</div><div class='bub bot'>{body}"
              f"<span class='ts'>{m['time']}</span></div></div>")
 
@@ -295,10 +304,20 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
     conv["prev_view"] = new_view
     if actions:
         conv["actions"] = actions
+
+    mode_str = "debug" if ss.get("debug_mode", False) else "normal"
+    resp_plan = generate_turn_response(user_text, ops, report, graph, mode=mode_str)
+
     conv["messages"].append({
-        "role": "assistant", "time": now, "text": "\n".join(texts), "banners": banners,
+        "role": "assistant", "time": now,
+        "text": resp_plan.natural_text,
+        "debug_text": resp_plan.debug_text,
+        "legacy_tracker_text": "\n".join(texts),
+        "banners": banners,
         "chips": chips, "question": question, "source": source, "policy": policy.value,
         "state_version": graph.state_version,
+        "dialogue_action": resp_plan.dialogue_action,
+        "turn_trace": resp_plan.turn_trace,
         "ops": [op.model_dump() for op in ops.ops],
         "results": [{"node_id": r.node_id, "verdict": r.verdict.value, "reason": r.reason}
                     for r in report.results],
@@ -391,16 +410,29 @@ def details_panel() -> None:
             f" · superseded values: {esc(hist)}</small></div>"), unsafe_allow_html=True)
     last = next((m for m in reversed(C()["messages"]) if m["role"] == "assistant" and m.get("ops") is not None), None)
     if last:
-        with st.expander("Extractor trace (last turn)"):
-            st.caption(f"Extractor: `{last['source']}` · Ask policy: `{last['policy']}`")
-            st.code(json.dumps({"ops": last["ops"]}, indent=2, ensure_ascii=False), language="json")
+        with st.expander("Extractor & Pipeline Turn Trace (last turn)"):
+            st.caption(
+                f"Extractor: `{last['source']}` · Dialogue Action: `{last.get('dialogue_action', '–')}` · "
+                f"State Version: `v{last.get('state_version', 0)}`"
+            )
+            if last.get("turn_trace"):
+                st.code(json.dumps(last["turn_trace"], indent=2, ensure_ascii=False), language="json")
+            else:
+                st.code(json.dumps({"ops": last["ops"]}, indent=2, ensure_ascii=False), language="json")
             for r in last["results"]:
                 st.markdown(f"- `{r['node_id']}` **{r['verdict'].upper()}**: {r['reason']}")
 
 
-def graph_panel(height: int) -> None:
+def graph_panel(height: int = DEFAULT_GRAPH_HEIGHT) -> None:
     conv = C()
-    render_graph(conv["tracker"].graph.snapshot(), height=height, changed=conv["changed"])
+    store = conv.setdefault("layout_store", LayoutStore(graph_id=conv["id"]))
+    render_graph(
+        conv["tracker"].graph.snapshot(),
+        height=height,
+        changed=conv["changed"],
+        layout_store=store,
+        graph_id=conv["id"],
+    )
 
 
 def live_status() -> None:
@@ -459,10 +491,12 @@ def sidebar() -> None:
 
 
 def chat_view() -> None:
+    ss = st.session_state
     conv = C()
-    left, right = st.columns([5, 4], gap="medium")
+    col_weights = [3.4, 6.6] if ss.get("expand_graph", False) else [4.4, 5.6]
+    left, right = st.columns(col_weights, gap="medium")
     with left:
-        h1, h2 = st.columns([3.2, 1.6])
+        h1, h2, h3 = st.columns([2.6, 1.3, 1.3])
         with h1:
             ds = conv["dataset"]
             st.markdown(H(f"<div><b style='font-size:16px'>{esc(conv['title'])}</b><br>"
@@ -471,11 +505,13 @@ def chat_view() -> None:
                         unsafe_allow_html=True)
         with h2:
             st.toggle("Dependency Tracking", key="tracking")
+        with h3:
+            st.toggle("Developer / Debug", key="debug_mode", help="Show internal node IDs, raw operations, and constraint verification breakdown.")
         box = st.container(height=470, border=True)
         with box:
             if not conv["messages"]:
-                st.markdown("<div class='empty'>Say anything. State your needs (e.g. \"I need a hotel in "
-                            "Cambridge\") and I'll track assumptions, decisions and their dependencies.</div>",
+                st.markdown("<div class='empty'>Say anything. State your needs (e.g. \"I'm thinking about buying a "
+                            "laptop\") and I'll help you naturally while tracking assumptions, candidates, and dependencies.</div>",
                             unsafe_allow_html=True)
             st.markdown("".join(_msg_html(m) for m in conv["messages"]) + "<div id='chat-end'></div>",
                         unsafe_allow_html=True)
@@ -487,13 +523,16 @@ def chat_view() -> None:
             st.rerun()
         live_status()
     with right:
-        t1, t2, t3, t4 = st.tabs(["Graph Viewer", "Belief State", "Details", "History"])
+        g_hdr1, g_hdr2 = st.columns([3.5, 1.5])
+        with g_hdr2:
+            st.toggle("Expand Graph (720px)", key="expand_graph")
+        t1, t2, t3, t4 = st.tabs(["2D Graph Workspace", "Belief State", "Details", "History"])
         with t1:
-            with st.expander("Dependency Graph", expanded=True):
-                graph_panel(250)
-            with st.expander("Current Belief State (DST)", expanded=True):
+            g_height = EXPANDED_GRAPH_HEIGHT if ss.get("expand_graph", False) else DEFAULT_GRAPH_HEIGHT
+            graph_panel(g_height)
+            with st.expander("Current Belief State (DST)", expanded=not ss.get("expand_graph", False)):
                 belief_panel()
-            with st.expander("Impact Analysis", expanded=True):
+            with st.expander("Impact Analysis", expanded=not ss.get("expand_graph", False)):
                 impact_panel()
         with t2:
             belief_panel()

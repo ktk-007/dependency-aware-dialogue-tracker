@@ -232,6 +232,19 @@ def evaluate_decision_checks(g: DependencyGraph, nid: str) -> dict[str, dict[str
                     "detail": f"Candidate GPU/VRAM configuration not verified against required {pval}",
                 }
 
+        elif slot == "gpu_vram_gb":
+            c_vram = specs.get("gpu_vram_gb")
+            if _is_num(c_vram) and _is_num(pval):
+                if float(c_vram) >= float(pval):
+                    checks["gpu_vram_gb"] = {"status": "PASS", "detail": f"Candidate VRAM {c_vram}GB >= required {pval}GB"}
+                else:
+                    checks["gpu_vram_gb"] = {"status": "FAIL", "detail": f"Candidate VRAM {c_vram}GB < required {pval}GB"}
+            else:
+                checks["gpu_vram_gb"] = {
+                    "status": "UNKNOWN",
+                    "detail": f"Candidate GPU VRAM configuration not verified against required >= {pval}GB",
+                }
+
         elif slot == "brand":
             c_brand = specs.get("brand")
             allowed_list = pval if isinstance(pval, list) else [pval]
@@ -249,8 +262,8 @@ def evaluate_decision_checks(g: DependencyGraph, nid: str) -> dict[str, dict[str
             else:
                 checks["brand"] = {"status": "PASS" if isinstance(pval, list) else "UNKNOWN", "detail": f"Brand preference: {pval}"}
 
-        elif slot == "purpose":
-            checks["purpose"] = {"status": "PASS", "detail": f"Use-case rationale recorded: {pval}"}
+        elif slot in ("purpose", "product_preference", "aesthetic_preference"):
+            checks[slot] = {"status": "PASS", "detail": f"Preference/rationale recorded: {pval}"}
 
     if specs.get("unverified_specs"):
         checks["configuration"] = {

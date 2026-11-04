@@ -5,7 +5,7 @@ import networkx as nx
 from graph.constraints import AllowedValues, BudgetTotal, Exclusive, MinValue, Result, Verdict, verify
 from graph.engine import DependencyGraph, NodeType, Status, infer_edge_relation
 from graph.schema import (AddAssumption, AddDecision, AllowedValuesSpec, BudgetTotalSpec,
-                          Clarify, Confirm, Conflict, ExclusiveSpec, MinValueSpec, OpList, Retract, Revise)
+                          Clarify, Confirm, Conflict, Dispute, ExclusiveSpec, MinValueSpec, OpList, Retract, Revise)
 
 
 @dataclass
@@ -14,7 +14,9 @@ class Report:
     results: list[Result] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     conflicts: list[dict] = field(default_factory=list)
+    disputes: list[dict] = field(default_factory=list)
     clarifications: list[dict] = field(default_factory=list)
+    resolved_clarifications: list[str] = field(default_factory=list)
 
 
 class Tracker:
@@ -161,6 +163,7 @@ class Tracker:
     def apply(self, ops: OpList) -> Report:
         g, report, extra_verify = self.graph, Report(), []
         g.turn_counter += 1
+        open_before = {c["clarification_id"] for c in g.open_clarifications()}
         for op in ops.ops:
             try:
                 if isinstance(op, AddAssumption):
@@ -174,6 +177,8 @@ class Tracker:
                         event_type=op.event_type,
                         provenance=op.provenance,
                         unit=op.unit,
+                        valid_time=op.valid_time,
+                        semantic_class=op.semantic_class,
                     )
                 elif isinstance(op, AddDecision):
                     for spec in op.constraints:
@@ -245,7 +250,9 @@ class Tracker:
                         if d not in extra_verify:
                             extra_verify.append(d)
                 elif isinstance(op, Clarify):
+                    cid = g.add_clarification(op.slot, op.question, op.reason)
                     report.clarifications.append({
+                        "clarification_id": cid,
                         "slot": op.slot,
                         "question": op.question,
                         "reason": op.reason,
@@ -254,8 +261,22 @@ class Tracker:
                     report.newly_stale += g.retract(op.id)
                 elif isinstance(op, Confirm):
                     g.confirm(op.id)
+                elif isinstance(op, Dispute):
+                    stale = g.dispute_history(op.id, op.disputed_value, provenance=op.reason)
+                    report.newly_stale += stale
+                    report.disputes.append({
+                        "id": op.id,
+                        "label": g.node(op.id).label,
+                        "disputed_value": op.disputed_value,
+                        "reason": op.reason,
+                    })
+                    for d in nx.descendants(g.g, op.id):
+                        if d not in extra_verify:
+                            extra_verify.append(d)
             except (KeyError, ValueError) as e:  # bad model output must not crash the app
                 report.errors.append(f"{op.op} {getattr(op, 'id', getattr(op, 'slot', ''))}: {e}")
+        open_after = {c["clarification_id"] for c in g.open_clarifications()}
+        report.resolved_clarifications = sorted(open_before - open_after)
         report.results = verify(g, self.constraints, extra_nodes=extra_verify)
         report.results = self._neural_verify(report.results, newly_stale=report.newly_stale)
         return report

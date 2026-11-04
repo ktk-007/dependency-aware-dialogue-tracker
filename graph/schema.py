@@ -39,6 +39,8 @@ class AddAssumption(BaseModel):
     status: str = "active"
     modality: str = "committed"
     event_type: str = "ADDITION"
+    semantic_class: str = ""
+    valid_time: str = "current"
     provenance: str = ""
     unit: str = ""
 
@@ -89,8 +91,15 @@ class Confirm(BaseModel):
     id: str
 
 
+class Dispute(BaseModel):
+    op: Literal["DISPUTE"]
+    id: str
+    disputed_value: Any = None
+    reason: str = ""
+
+
 Op = Annotated[
-    Union[AddAssumption, AddDecision, Revise, Conflict, Clarify, Retract, Confirm],
+    Union[AddAssumption, AddDecision, Revise, Conflict, Clarify, Retract, Confirm, Dispute],
     Field(discriminator="op"),
 ]
 

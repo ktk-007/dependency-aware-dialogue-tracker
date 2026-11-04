@@ -57,6 +57,15 @@ CANONICAL_SLOTS: dict[str, str] = {
     "graphics": "gpu",
     "gpu_requirement": "gpu",
     "graphics_card": "gpu",
+    "gpu_vram_gb": "gpu_vram_gb",
+    "vram": "gpu_vram_gb",
+    "vram_gb": "gpu_vram_gb",
+    "gpu_vram_target": "gpu_vram_gb",
+    "product_preference": "product_preference",
+    "build_quality": "product_preference",
+    "aesthetic_preference": "aesthetic_preference",
+    "aesthetics": "aesthetic_preference",
+    "appearance": "aesthetic_preference",
     "brand": "brand",
     "brand_preferences": "brand",
     "selected_brand": "brand",
@@ -93,6 +102,10 @@ CANONICAL_SLOTS: dict[str, str] = {
     "people": "guests",
     "passengers": "guests",
     "goal": "goal",
+    "workload_future": "workload_future",
+    "future_workload": "workload_future",
+    "spending_preference": "spending_preference",
+    "brand_openness": "brand_openness",
 }
 
 # Slots that Qwen must never create as standalone orphan assumptions
@@ -129,11 +142,23 @@ def canonical_entity_name(raw_name: str) -> str:
 
 
 _RAM_RE = re.compile(r"\b(\d+)\s*gb\s+ram\b|\bram\s*(?:of|:|=|at least|minimum)?\s*(\d+)\s*gb\b", re.IGNORECASE)
+_VRAM_RE = re.compile(r"\b(\d+)\s*gb\s+vram\b|\bvram\s*(?:of|:|=|at least|minimum|target)?\s*(\d+)\s*gb\b", re.IGNORECASE)
 _STORAGE_RE = re.compile(r"\b(\d+)\s*(gb|tb)\s*(?:ssd|nvme|hdd|storage)\b", re.IGNORECASE)
 _GENERIC_GB_RE = re.compile(r"\b(\d+)\s*gb\b", re.IGNORECASE)
 _SCREEN_RE = re.compile(r"\b(1[1-9](?:\.\d)?)\s*(?:-|\s)?(?:inch(?:es)?|in\b|\")", re.IGNORECASE)
 _WEIGHT_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:kg|kilograms?)\b", re.IGNORECASE)
 _LIFESPAN_RE = re.compile(r"\b(\d+\s*(?:[-–to]+)\s*\d+|\d+)\s*years?\b", re.IGNORECASE)
+_PRODUCT_PREF_RE = re.compile(r"\b(build\s+quality|chassis\s+quality|keyboard\s+quality|thermals|cooling|reliable|reliability|durability)\b", re.IGNORECASE)
+_AESTHETIC_PREF_RE = re.compile(r"(?<!graphic\s)(?<!3d\s)(?<!ui/ux\s)(?<!cad\s)\b(design|appearance|aesthetics|sleek\s+look)\b", re.IGNORECASE)
+_SPENDING_PREF_RE = re.compile(r"\b(avoid(?:s)?\s+overspending|don'?t\s+want\s+to\s+overspend|not\s+overspend|value\s+for\s+money)\b", re.IGNORECASE)
+_BRAND_OPENNESS_RE = re.compile(r"\b(open\s+to\s+(?:other\s+brands|alternatives|others)|other\s+brands\s+too|not\s+locked\s+to)\b", re.IGNORECASE)
+_UNSURE_SPECS_RE = re.compile(r"\b(not\s+(?:really\s+)?sure\s+what|unsure\s+what|don'?t\s+know\s+what\s+(?:specs|to\s+look\s+for)|not\s+sure\s+what\s+specs)\b", re.IGNORECASE)
+_DISPUTE_HISTORY_RE = re.compile(r"\b(i\s+never\s+said|never\s+stated|didn'?t\s+say|never\s+claimed)\b", re.IGNORECASE)
+_FUTURE_WORKLOAD_CLAUSE_RE = re.compile(
+    r"(?:[,;—–-]\s*|\b(?:though|although|but|and)\s+)?\b(?:i\s+)?(?:might|may|could|possibly)\s+(?:explore|try|do|get\s+into|learn)\s+([^.?!]+)"
+    r"|\b(?:explore|try)\s+([^.?!]+?)\s+\blater\b",
+    re.IGNORECASE,
+)
 
 _BRAND_RE = re.compile(
     r"\b(Dell|HP|Lenovo|ASUS|Acer|Apple|MSI|Samsung|Microsoft|Razer|LG)\b",
@@ -182,7 +207,9 @@ _COLOR_RE = re.compile(r"\b(silver|black|space\s+gr[ae]y|gr[ae]y|blue|white|gold
 _PURPOSE_ITEMS = [
     ("machine learning", re.compile(r"\bmachine\s+learning\b", re.I)),
     ("ML/DL", re.compile(r"\b(ml\s*/\s*dl|deep\s+learning)\b", re.I)),
+    ("computer science", re.compile(r"\b(computer\s+science|\bcs\b)\b", re.I)),
     ("programming", re.compile(r"\b(programming|coding|software\s+development)\b", re.I)),
+    ("assignments", re.compile(r"\b(assignments?|coursework)\b", re.I)),
     ("Python projects", re.compile(r"\bpython(?:\s+projects?)?\b", re.I)),
     ("movies", re.compile(r"\b(movies?|streaming|watching\s+videos|media)\b", re.I)),
     ("light gaming", re.compile(r"\blight\s+gaming\b", re.I)),
@@ -191,7 +218,7 @@ _PURPOSE_ITEMS = [
     ("video editing", re.compile(r"\bvideo\s+editing\b", re.I)),
     ("office work", re.compile(r"\boffice\s+work\b", re.I)),
     ("college", re.compile(r"\b(college|university|school|student)\b", re.I)),
-    ("design", re.compile(r"\b(graphic\s+design|design)\b", re.I)),
+    ("graphic design", re.compile(r"\b(graphic\s+design|ui/ux\s+design|3d\s+design|cad\s+design)\b", re.I)),
     ("data science", re.compile(r"\bdata\s+science\b", re.I)),
 ]
 
@@ -222,7 +249,7 @@ _WIFI_RE = re.compile(r"\b(free\s+wifi|free\s+wi-fi|wifi|wi-fi|internet)\b", re.
 
 _BUDGET_WORDS = re.compile(r"\b(budget|spend|afford|limit|maximum|under|per night|price|up to|below|around)\b", re.IGNORECASE)
 _FLEXIBILITY_CUES = re.compile(
-    r"\b(willing\s+to\s+stretch|stretch\s+(?:my\s+)?budget|flexible\s+with\s+budget|more\s+flexible|budget\s+is\s+flexible|can\s+stretch)\b",
+    r"\b(willing\s+to\s+stretch|stretch\s+(?:my\s+)?budget|flexible\s+with\s+budget|flexible\s+(?:for\s+value|if\s+it'?s\s+worth)|more\s+flexible|budget\s+is\s+flexible|can\s+stretch)\b",
     re.IGNORECASE,
 )
 _HARD_MAX_CUES = re.compile(
@@ -276,11 +303,24 @@ _RETRACT_WORDS = re.compile(r"\b(cancel|remove|forget|never\s+mind|drop|scrap|no
 _CONFIRM_WORDS = re.compile(r"\b(keep|confirm|still\s+valid|fine\s+with|still\s+need)\b", re.IGNORECASE)
 
 
-def _parse_ram(text: str) -> int | None:
+def _parse_vram(text: str, has_open_gpu_clarification: bool = False) -> int | None:
+    m = _VRAM_RE.search(text)
+    if m:
+        return int(m.group(1) or m.group(2))
+    if has_open_gpu_clarification and not _RAM_RE.search(text) and not _STORAGE_RE.search(text):
+        m2 = _GENERIC_GB_RE.search(text)
+        if m2:
+            return int(m2.group(1))
+    return None
+
+
+def _parse_ram(text: str, has_open_gpu_clarification: bool = False) -> int | None:
     m = _RAM_RE.search(text)
     if m:
         return int(m.group(1) or m.group(2))
-    cleaned = _STORAGE_RE.sub("", text)
+    if has_open_gpu_clarification and not _RAM_RE.search(text):
+        return None
+    cleaned = _VRAM_RE.sub("", _STORAGE_RE.sub("", text))
     m2 = _GENERIC_GB_RE.search(cleaned)
     return int(m2.group(1)) if m2 else None
 
@@ -305,7 +345,7 @@ def _detect_currency(text: str) -> str:
 
 
 def _parse_money(text: str) -> float | None:
-    cleaned = _STORAGE_RE.sub("", _RAM_RE.sub("", _GENERIC_GB_RE.sub("", text)))
+    cleaned = _VRAM_RE.sub("", _STORAGE_RE.sub("", _RAM_RE.sub("", _GENERIC_GB_RE.sub("", text))))
     cleaned = _WEIGHT_RE.sub("", _LIFESPAN_RE.sub("", _SCREEN_RE.sub("", cleaned)))
     cleaned = _MODEL_RE.sub("", _CPU_RE.sub("", _GPU_RE.sub("", cleaned)))
     m_curr = _CURRENCY_MONEY_RE.search(cleaned)
@@ -368,14 +408,34 @@ def _normalize_gpu(raw: str) -> str:
 
 
 def _extract_purposes(message: str) -> list[str]:
-    found: list[str] = []
+    matches: list[tuple[int, str]] = []
     for label, pat in _PURPOSE_ITEMS:
-        if pat.search(message):
-            if label == "gaming" and ("light gaming" in found or "occasional gaming" in found):
-                continue
-            if label not in found:
-                found.append(label)
+        m = pat.search(message)
+        if m:
+            matches.append((m.start(), label))
+    matches.sort(key=lambda x: x[0])
+    labels_present = {lbl for _, lbl in matches}
+    found: list[str] = []
+    for _, label in matches:
+        if label == "gaming" and ("light gaming" in labels_present or "occasional gaming" in labels_present):
+            continue
+        if label not in found:
+            found.append(label)
     return found
+
+
+def _extract_current_and_future_purposes(message: str) -> tuple[list[str], list[str]]:
+    """Separate current workload from potential future workload ('might explore ML/DL later') per Section 5.1."""
+    future_items: list[str] = []
+    current_text = message
+    for fm in _FUTURE_WORKLOAD_CLAUSE_RE.finditer(message):
+        clause = fm.group(1) or fm.group(2) or fm.group(0)
+        for item in _extract_purposes(clause):
+            if item not in future_items:
+                future_items.append(item)
+        current_text = current_text.replace(fm.group(0), " ")
+    current_items = [p for p in _extract_purposes(current_text) if p not in future_items]
+    return current_items, future_items
 
 
 def rule_extract(message: str, graph: DependencyGraph) -> OpList:
@@ -432,6 +492,8 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         modality: str = "committed",
         event_type: str = "ADDITION",
         unit: str = "",
+        valid_time: str = "current",
+        semantic_class: str = "",
     ) -> str:
         cslot = canonical_slot(label)
         norm_val = normalize_slot_value(cslot, value)
@@ -466,14 +528,18 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
             "status": status,
             "modality": modality,
             "event_type": event_type,
+            "valid_time": valid_time,
+            "semantic_class": semantic_class,
             "provenance": message.strip()[:120],
             "unit": unit,
         })
         return new_id
 
     money = _parse_money(message)
+    has_open_gpu_clar = any(c["slot"] == "gpu" for c in graph.open_clarifications())
     currency = _detect_currency(message)
-    ram = _parse_ram(message)
+    vram_gb = _parse_vram(message, has_open_gpu_clar)
+    ram = _parse_ram(message, has_open_gpu_clar)
     storage = _parse_storage(message)
     all_screens = [f"{m.group(1)}-inch" for m in _SCREEN_RE.finditer(message)]
     all_screens = list(dict.fromkeys(all_screens))  # preserve unique order
@@ -483,15 +549,28 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     model_m = _MODEL_RE.search(message)
     all_cpus = list(dict.fromkeys(_normalize_cpu(m.group(1)) for m in _CPU_RE.finditer(message)))
     all_gpus = list(dict.fromkeys(_normalize_gpu(m.group(1)) for m in _GPU_RE.finditer(message)))
-    has_underspecified_vram = bool(_UNDERSPECIFIED_VRAM_RE.search(message))
+    has_underspecified_vram = bool(_UNDERSPECIFIED_VRAM_RE.search(message)) and vram_gb is None
+    prod_pref_m = _PRODUCT_PREF_RE.search(message)
+    aesth_pref_m = _AESTHETIC_PREF_RE.search(message)
+    spending_pref_m = _SPENDING_PREF_RE.search(message)
+    brand_open_m = _BRAND_OPENNESS_RE.search(message)
+    unsure_specs_m = _UNSURE_SPECS_RE.search(message)
     os_m = _OS_RE.search(message)
     color_m = _COLOR_RE.search(message)
-    purposes = _extract_purposes(message)
+    purposes, future_purposes = _extract_current_and_future_purposes(message)
     month_m = _MONTH_RE.search(message)
     loc_m = _LOCATION_RE.search(message)
     cuisine_m = _CUISINE_RE.search(message)
     stars_m = _STARS_RE.search(message)
     people_m = _PEOPLE_RE.search(message)
+
+    # C7: General conceptual / hardware knowledge question -> do not mutate graph state
+    if re.search(
+        r"\b(what\s+is\s+the\s+difference\s+between|what\s+does\s+\w+\s+(?:mean|do)|how\s+does\s+\w+\s+work|explain\s+the\s+difference)\b",
+        message,
+        re.I,
+    ):
+        return parse_ops(json.dumps({"ops": []}))
 
     is_question = bool(_QUESTION_CUES.search(message))
     is_candidate_msg = bool(_CANDIDATE_CUES.search(message))
@@ -512,14 +591,33 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         )
     )
 
-    # 0a. T1: Pure goal statement ("I'm thinking about buying a laptop.") without any constraints yet
+    # 0a. T1 / C1: Opening goal statement ("I'm thinking about buying a laptop." or "College laptop; unsure what to look for.")
     if (
-        re.search(r"\b(thinking\s+about\s+buying|want\s+to\s+buy|looking\s+to\s+buy)\s+(?:a\s+)?(?:new\s+)?laptop\b", message, re.I)
-        and money is None and ram is None and not all_brands and not purposes
+        re.search(r"\b(thinking\s+about\s+buying|want\s+to\s+buy|looking\s+(?:to\s+buy|for))\s+(?:a\s+)?(?:new\s+)?laptop\b", message, re.I)
+        and money is None and ram is None and not all_brands and not purposes and not future_purposes
         and not all_screens and not all_cpus and not all_gpus and not storage and not model_m
     ):
         _upsert_assumption("goal", "buy a laptop", status="active", modality="committed", event_type="ADDITION")
         return parse_ops(json.dumps({"ops": ops}))
+
+    if unsure_specs_m and money is None and ram is None and not all_brands and not model_m:
+        goal_val = "buy a laptop for college" if "college" in purposes else "buy a laptop"
+        _upsert_assumption("goal", goal_val, status="active", modality="committed", event_type="ADDITION")
+        if purposes:
+            _upsert_assumption("purpose", purposes if len(purposes) > 1 else purposes[0], status="active", modality="committed", event_type="ADDITION")
+        return parse_ops(json.dumps({"ops": ops}))
+
+    # 0a-2. C9: User disputes a previously attributed budget ("I never said my budget was ₹200,000")
+    if _DISPUTE_HISTORY_RE.search(message):
+        b_id = _find_assumption("budget")
+        if b_id and b_id in existing_ids:
+            ops.append({
+                "op": "DISPUTE",
+                "id": b_id,
+                "disputed_value": money if money is not None else graph.value(b_id),
+                "reason": f"User disputed historical/attributed budget claim: {message.strip()[:120]}",
+            })
+            return parse_ops(json.dumps({"ops": ops}))
 
     # 0b. T7: Ambiguous budget adjustment without a numeric value ("I'm flexible with budget now; adjust it for Dell", "Revise the total budget")
     if is_ambiguous_budget_rev:
@@ -533,19 +631,28 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         })
         return parse_ops(json.dumps({"ops": ops}))
 
-    # 0c. T6: Pure budget flexibility relaxation ("I'm willing to stretch my budget.") without a new number
-    if is_flexible_msg and money is None and not is_ambiguous_budget_rev:
-        _upsert_assumption(
-            "budget_flexibility",
-            "willing to stretch",
-            status="active",
-            modality="preference",
-            event_type="RELAX",
-        )
+    # 0c. T6 & C3: Budget flexibility relaxation and/or spending preference without a numeric budget
+    if (is_flexible_msg or spending_pref_m) and money is None and not is_ambiguous_budget_rev and not all_brands and ram is None and not purposes:
+        if is_flexible_msg:
+            _upsert_assumption(
+                "budget_flexibility",
+                "willing to stretch",
+                status="active",
+                modality="preference",
+                event_type="RELAX",
+            )
+        if spending_pref_m:
+            _upsert_assumption(
+                "spending_preference",
+                "avoid overspending",
+                status="active",
+                modality="preference",
+                event_type="ADDITION",
+            )
         return parse_ops(json.dumps({"ops": ops}))
 
     # 0d. Candidate clarification without new entities and not a comparison request
-    if is_candidate_msg and not is_comparison_req and not all_brands and not all_cpus and not all_screens and money is None:
+    if is_candidate_msg and not is_comparison_req and not all_brands and not all_cpus and not all_screens and money is None and not model_m and vram_gb is None:
         return parse_ops(json.dumps({"ops": []}))
 
     # 1. RETRACT / WITHDRAWAL
@@ -712,9 +819,11 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         elif is_candidate_msg and not is_explicit_replace:
             if cur_b_id and cur_b_id in existing_ids:
                 cur_v = graph.value(cur_b_id)
-                merged_b = list(dict.fromkeys((cur_v if isinstance(cur_v, list) else [cur_v]) + all_brands))
-                _upsert_assumption("brand", merged_b, status="candidate", modality="candidate", event_type="CANDIDATE")
-            else:
+                cur_list = cur_v if isinstance(cur_v, list) else [cur_v]
+                merged_b = list(dict.fromkeys(cur_list + all_brands))
+                if merged_b != cur_list:
+                    _upsert_assumption("brand", merged_b, status="candidate", modality="candidate", event_type="CANDIDATE")
+            elif not model_m:
                 _upsert_assumption("brand", all_brands, status="candidate", modality="candidate", event_type="CANDIDATE")
         else:
             # Single committed brand or explicit revision ("I have decided on ASUS instead of Lenovo" - T08)
@@ -765,6 +874,25 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         else:
             _upsert_assumption("gpu", all_gpus[0], status="active", modality="committed")
 
+    if vram_gb is not None:
+        _upsert_assumption(
+            "gpu_vram_gb",
+            vram_gb,
+            status="active",
+            modality="hard_constraint",
+            event_type="CLARIFICATION",
+            unit="GB",
+        )
+        cur_gpu_id = _find_assumption("gpu")
+        if cur_gpu_id and cur_gpu_id in existing_ids and "underspecified" in str(graph.value(cur_gpu_id)).lower():
+            _upsert_assumption(
+                "gpu",
+                f"Dedicated GPU ({vram_gb}GB VRAM)",
+                status="active",
+                modality="hard_constraint",
+                event_type="CLARIFICATION",
+            )
+
     if storage and not choosing_specific_item:
         _upsert_assumption("storage", storage, unit="TB" if "TB" in storage else "GB")
 
@@ -784,12 +912,17 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         _upsert_assumption("color", color_m.group(1).lower())
 
     if ram is not None and not choosing_specific_item and (
-        re.search(r"\b(must|need|at least|minimum|require|want|with|have|change|update|actually)\b", message, re.I)
+        re.search(r"\b(must|need|at least|minimum|require|want|with|have|change|update|actually|make|enough)\b", message, re.I)
         or not _find_assumption("min_ram_gb")
     ):
-        _upsert_assumption("min_ram_gb", ram, unit="GB")
+        cur_ram_id = _find_assumption("min_ram_gb")
+        ram_ev = "ADDITION"
+        if cur_ram_id and cur_ram_id in existing_ids and isinstance(graph.value(cur_ram_id), (int, float)):
+            old_r = float(graph.value(cur_ram_id))
+            ram_ev = "TIGHTEN" if float(ram) > old_r else ("RELAX" if float(ram) < old_r else "EXPLICIT_REVISION")
+        _upsert_assumption("min_ram_gb", ram, modality="hard_constraint", event_type=ram_ev, unit="GB")
 
-    # 8. Purpose / Use-case list retention (OBS-08 / T05 / T3)
+    # 8. Purpose / Use-case list retention & Current vs Future Workload separation (OBS-08 / T05 / T3 / C2)
     if purposes:
         cur_p_id = _find_assumption("purpose")
         if len(purposes) == 1 and purposes[0] == "machine learning" and not cur_p_id:
@@ -803,10 +936,57 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
             else:
                 _upsert_assumption("purpose", purposes if len(purposes) > 1 else purposes[0])
 
+    if future_purposes:
+        _upsert_assumption(
+            "workload_future",
+            future_purposes if len(future_purposes) > 1 else future_purposes[0],
+            status="tentative",
+            modality="possible",
+            event_type="ADDITION",
+            valid_time="future",
+            semantic_class="CONTEXT",
+        )
+
+    if brand_open_m:
+        _upsert_assumption(
+            "brand_openness",
+            "open to alternatives",
+            status="active",
+            modality="preference",
+            event_type="ADDITION",
+        )
+
+    if spending_pref_m and not _find_assumption("spending_preference"):
+        _upsert_assumption(
+            "spending_preference",
+            "avoid overspending",
+            status="active",
+            modality="preference",
+            event_type="ADDITION",
+        )
+
     if re.search(r"\b(lightweight|portable|ultrabook|long\s+battery|touchscreen|2-in-1|backlit)\b", message, re.I) and not choosing_specific_item and not weight_m:
         pref_m = re.search(r"\b(lightweight|portable|ultrabook|long\s+battery|touchscreen|2-in-1|backlit)\b", message, re.I)
         if pref_m:
             _upsert_assumption("preference", pref_m.group(1).lower())
+
+    if prod_pref_m:
+        _upsert_assumption(
+            "product_preference",
+            re.sub(r"\s+", " ", prod_pref_m.group(1).strip().lower()),
+            status="active",
+            modality="preference",
+            event_type="ADDITION",
+        )
+
+    if aesth_pref_m:
+        _upsert_assumption(
+            "aesthetic_preference",
+            re.sub(r"\s+", " ", aesth_pref_m.group(1).strip().lower()),
+            status="active",
+            modality="preference",
+            event_type="ADDITION",
+        )
 
     # Dietary / persona assumptions (DECODE open-domain contradictions)
     if re.search(r"\b(vegan|vegetarian|allergic|never eat meat|don't eat meat)\b", message, re.I) and not _find_assumption("diet"):
@@ -823,6 +1003,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     brand_id = _find_assumption("brand")
     cpu_id = _find_assumption("processor")
     gpu_id = _find_assumption("gpu")
+    vram_id = _find_assumption("gpu_vram_gb")
     storage_id = _find_assumption("storage")
     screen_id = _find_assumption("screen_size")
     weight_id = _find_assumption("weight_limit")
@@ -831,6 +1012,8 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     color_id = _find_assumption("color")
     purpose_id = _find_assumption("purpose")
     pref_id = _find_assumption("preference")
+    prod_pref_id = _find_assumption("product_preference")
+    aesth_pref_id = _find_assumption("aesthetic_preference")
 
     # MultiWOZ Hotel Booking Turn 2 auto-search
     has_decisions = any(graph.node(n).type == NodeType.DECISION for n in existing_ids)
@@ -981,8 +1164,8 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
 
         all_laptop_deps = [
             x for x in (
-                brand_id, budget_id, purpose_id, ram_id, pref_id,
-                cpu_id, gpu_id, storage_id, screen_id, weight_id, lifespan_id, os_id, color_id,
+                brand_id, budget_id, purpose_id, ram_id, pref_id, prod_pref_id, aesth_pref_id,
+                cpu_id, gpu_id, vram_id, storage_id, screen_id, weight_id, lifespan_id, os_id, color_id,
             ) if _is_hard_dep(x)
         ]
         cs: list[dict[str, Any]] = []
@@ -1029,7 +1212,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         if color_id and color_m and _is_hard_dep(color_id):
             cs.append({"type": "allowed_values", "source_id": color_id, "allowed": [color_m.group(1).lower()]})
 
-        if ram is not None and money is None and not model_m:
+        if ram is not None and money is None and not model_m and choosing_specific_item:
             did = _next_local("D")
             deps = list(dict.fromkeys([x for x in (ram_id, budget_id, *all_laptop_deps) if x]))
             if ram_id:
@@ -1076,12 +1259,25 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         if all_gpus:
             specs["gpu"] = all_gpus[0]
 
-        # Section 8: If the user has active storage / GPU requirements in the graph that this candidate mention
-        # did not verify (e.g. T5: "I'm thinking about Dell XPS 15 at ₹200,000"), mark unverified_specs=True
-        if (storage_id and storage is None) or (gpu_id and not all_gpus):
+        # Section 8: If the user has active storage / GPU / VRAM / budget requirements in the graph that this candidate mention
+        # did not verify (e.g. T5: "I'm thinking about Dell XPS 15 at ₹200,000" or C5: "looking at the Dell XPS 15"), mark unverified_specs=True
+        if (
+            (storage_id and storage is None)
+            or (gpu_id and not all_gpus)
+            or (vram_id and vram_gb is None)
+            or (model_m and budget_id and money is None)
+        ):
             specs["unverified_specs"] = True
 
-        val: Any = money if money is not None else (ram if ram is not None else label)
+        if model_m:
+            if money is not None:
+                val: Any = money
+            elif existing_did and isinstance(graph.value(existing_did), (int, float)):
+                val = graph.value(existing_did)
+            else:
+                val = label
+        else:
+            val = money if money is not None else (ram if ram is not None else label)
         deps = list(dict.fromkeys([x for x in (budget_id, purpose_id, ram_id, pref_id, *all_laptop_deps) if x]))
         ops.append({
             "op": "ADD_DECISION",

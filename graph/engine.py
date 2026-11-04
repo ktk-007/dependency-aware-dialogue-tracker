@@ -17,9 +17,11 @@ class NodeType(str, Enum):
 class Status(str, Enum):
     ACTIVE = "active"
     CANDIDATE = "candidate"                  # multi-valued alternatives under consideration (neither selected yet)
+    SELECTED = "selected"                    # explicitly chosen decision
     QUESTION = "question"                    # user asked a question / undecided option (not a commitment)
     TENTATIVE = "tentative"                  # ambiguous / 'maybe' possibility (not committed)
     CONFLICTED = "conflicted"                # simultaneous mutually-exclusive hard claims (unresolved conflict)
+    DISPUTED = "disputed"                    # user disputed a previously attributed value (preserved in history)
     STALE = "stale"                          # possibly affected by an upstream change (needs revalidation)
     NEEDS_REVALIDATION = "needs_revalidation"
     UNCERTAIN = "uncertain"                  # evidence is missing or ambiguous (UNKNOWN checks)
@@ -37,11 +39,41 @@ class EdgeRelation(str, Enum):
     CONFLICTS_WITH = "CONFLICTS_WITH"
     DERIVED_FROM = "DERIVED_FROM"
     SUPERSEDES = "SUPERSEDES"
+    ALTERNATIVE_TO = "ALTERNATIVE_TO"
+    EVIDENCES = "EVIDENCES"
 
 
-NUMERIC_SLOTS = frozenset({"budget", "max_budget", "target_budget", "min_ram_gb", "guests"})
-SOFT_PREFERENCE_SLOTS = frozenset({"brand", "color", "os", "preference"})
-SUPPORT_SLOTS = frozenset({"purpose", "lifespan", "budget_flexibility"})
+NUMERIC_SLOTS = frozenset({"budget", "max_budget", "target_budget", "min_ram_gb", "gpu_vram_gb", "guests"})
+SOFT_PREFERENCE_SLOTS = frozenset({
+    "brand", "brand_openness", "color", "os", "preference",
+    "product_preference", "aesthetic_preference", "spending_preference",
+})
+SUPPORT_SLOTS = frozenset({
+    "purpose", "workload_current", "workload_future", "course",
+    "lifespan", "budget_flexibility", "goal",
+})
+
+
+def infer_semantic_class(label: str, status: Status, modality: str, node_type: NodeType) -> str:
+    """Classify node into canonical semantic_class per Section 5 of the architecture specification."""
+    slot = label.strip().lower()
+    if node_type == NodeType.DECISION:
+        return "DECISION" if status == Status.SELECTED else "CANDIDATE"
+    if slot == "goal":
+        return "GOAL"
+    if status == Status.QUESTION or modality == "question":
+        return "QUESTION"
+    if slot in ("purpose", "workload_current", "workload_future", "course"):
+        return "CONTEXT"
+    if status == Status.CANDIDATE or modality == "candidate":
+        return "CANDIDATE"
+    if modality == "hard_constraint" or slot in ("min_ram_gb", "gpu_vram_gb", "storage", "screen_size", "weight_limit"):
+        return "HARD_CONSTRAINT"
+    if modality == "preference" or slot in SOFT_PREFERENCE_SLOTS or slot == "budget_flexibility":
+        return "SOFT_PREFERENCE"
+    if slot == "budget":
+        return "HARD_CONSTRAINT" if modality == "hard_constraint" else "ASSUMPTION"
+    return "ASSUMPTION"
 
 
 def validate_slot_value(label: str, value: Any) -> None:
@@ -74,8 +106,11 @@ class Node:
     value: Any = None
     status: Status = Status.ACTIVE
     history: list = field(default_factory=list)  # previous values (in chronological order)
-    modality: str = "committed"                  # committed | hard_constraint | preference | candidate | question | tentative | conflict
-    event_type: str = "ADDITION"                 # ADD | REVISE | RELAX | TIGHTEN | CONTRADICT | CLARIFY | REAFFIRM | ...
+    disputed_values: list = field(default_factory=list)  # values explicitly disputed by user (not deleted)
+    modality: str = "committed"                  # committed | hard_constraint | preference | candidate | question | tentative | possible | conflict
+    event_type: str = "ADDITION"                 # ADD | REVISE | RELAX | TIGHTEN | CONTRADICT | CLARIFY | REAFFIRM | DISPUTE_HISTORY | ...
+    semantic_class: str = "ASSUMPTION"           # GOAL | HARD_CONSTRAINT | SOFT_PREFERENCE | CANDIDATE | DECISION | CONTEXT | ASSUMPTION | QUESTION | EVIDENCE
+    valid_time: str = "current"                  # current | future | historical
     provenance: str = ""                         # source utterance snippet
     unit: str = ""                               # INR | GBP | USD | GB | TB | inch | kg
     specs: dict[str, Any] = field(default_factory=dict)          # verified/stated candidate specs
@@ -91,6 +126,44 @@ class DependencyGraph:
         self.state_version: int = 0
         self.turn_counter: int = 0
         self.event_log: list[dict[str, Any]] = []
+        self.clarifications: dict[str, dict[str, Any]] = {}
+
+    def add_clarification(self, slot: str, question: str, reason: str = "") -> str:
+        """Register or return an open clarification with a stable clarification_id."""
+        for cid, c in self.clarifications.items():
+            if c["slot"] == slot and c["status"] == "open":
+                return cid
+        cid = f"CL{len(self.clarifications) + 1}"
+        self.clarifications[cid] = {
+            "clarification_id": cid,
+            "slot": slot,
+            "question": question,
+            "reason": reason,
+            "status": "open",
+            "source_turn": self.turn_counter,
+            "resolved_turn": None,
+            "resolution_value": None,
+        }
+        return cid
+
+    def resolve_clarification(self, slot: str, resolution_value: Any) -> list[str]:
+        """Mark any open clarification for slot (or related slot) as resolved."""
+        resolved_ids = []
+        related_slots = {slot}
+        if slot in ("gpu_vram_gb", "gpu"):
+            related_slots |= {"gpu", "gpu_vram_gb"}
+        if slot in ("budget", "max_budget", "target_budget"):
+            related_slots |= {"budget", "max_budget", "target_budget"}
+        for cid, c in self.clarifications.items():
+            if c["slot"] in related_slots and c["status"] == "open":
+                c["status"] = "resolved"
+                c["resolved_turn"] = self.turn_counter
+                c["resolution_value"] = resolution_value
+                resolved_ids.append(cid)
+        return resolved_ids
+
+    def open_clarifications(self) -> list[dict[str, Any]]:
+        return [dict(c) for c in self.clarifications.values() if c["status"] == "open"]
 
     def _record_event(self, event_type: str, target_id: str, old_val: Any, new_val: Any, provenance: str = "") -> None:
         self.state_version += 1
@@ -148,6 +221,8 @@ class DependencyGraph:
                 provenance=node.provenance or src.provenance,
             )
         self._record_event(node.event_type, node.id, None, node.value, node.provenance)
+        if node.type == NodeType.ASSUMPTION and "underspecified" not in str(node.value).lower():
+            self.resolve_clarification(node.label, node.value)
 
     def add_assumption(
         self,
@@ -159,7 +234,10 @@ class DependencyGraph:
         event_type: str = "ADDITION",
         provenance: str = "",
         unit: str = "",
+        valid_time: str = "current",
+        semantic_class: str = "",
     ) -> None:
+        sem_cls = semantic_class or infer_semantic_class(label, status, modality, NodeType.ASSUMPTION)
         self._add(
             Node(
                 nid,
@@ -169,6 +247,8 @@ class DependencyGraph:
                 status=status,
                 modality=modality,
                 event_type=event_type,
+                semantic_class=sem_cls,
+                valid_time=valid_time,
                 provenance=provenance,
                 unit=unit,
                 source_turn=self.turn_counter,
@@ -195,6 +275,7 @@ class DependencyGraph:
                 status=Status.ACTIVE,
                 modality="committed",
                 event_type="DECISION",
+                semantic_class="CANDIDATE",
                 provenance=provenance,
                 unit=unit,
                 specs=dict(specs or {}),
@@ -236,17 +317,42 @@ class DependencyGraph:
         old_val = n.value
         if n.value != new_value:
             n.history.append(n.value)
+        # Auto-classify numeric TIGHTEN vs RELAX if generic EXPLICIT_REVISION was passed
+        if event_type == "EXPLICIT_REVISION" and isinstance(old_val, Number) and isinstance(new_value, Number):
+            if n.label in ("min_ram_gb", "gpu_vram_gb"):
+                event_type = "TIGHTEN" if float(new_value) > float(old_val) else "RELAX"
+            elif n.label == "budget":
+                event_type = "TIGHTEN" if float(new_value) < float(old_val) else "EXPLICIT_REVISION"
         n.value = new_value
         n.status = status
         n.modality = modality
         n.event_type = event_type
+        n.semantic_class = infer_semantic_class(n.label, status, modality, n.type)
         if provenance:
             n.provenance = provenance
         self._record_event(event_type, nid, old_val, new_value, provenance)
+        if n.type == NodeType.ASSUMPTION and "underspecified" not in str(new_value).lower():
+            self.resolve_clarification(n.label, new_value)
         # Update outgoing edge relations if modality changed (e.g. preference -> hard_constraint)
         for succ in self.g.successors(nid):
             rel = infer_edge_relation(n)
             self.g.edges[nid, succ]["relation"] = rel
+        return self._mark_downstream(nid)
+
+    def dispute_history(self, nid: str, disputed_value: Any = None, provenance: str = "") -> list[str]:
+        """Mark a previously attributed value as DISPUTED without erasing evidence (Section 6 / C9)."""
+        n = self.node(nid)
+        old_val = n.value
+        target_disputed = disputed_value if disputed_value is not None else old_val
+        if target_disputed not in n.disputed_values:
+            n.disputed_values.append(target_disputed)
+        if old_val not in n.history:
+            n.history.append(old_val)
+        n.status = Status.DISPUTED
+        n.event_type = "DISPUTE_HISTORY"
+        if provenance:
+            n.provenance = provenance
+        self._record_event("DISPUTE_HISTORY", nid, old_val, {"disputed": target_disputed}, provenance)
         return self._mark_downstream(nid)
 
     def mark_conflicted(self, nid: str, conflicting_values: list[Any], provenance: str = "") -> list[str]:
@@ -298,8 +404,12 @@ class DependencyGraph:
                 "status": self.node(nid).status.value,
                 "modality": self.node(nid).modality,
                 "event_type": self.node(nid).event_type,
+                "semantic_class": self.node(nid).semantic_class,
+                "valid_time": self.node(nid).valid_time,
                 "provenance": self.node(nid).provenance,
+                "source_turn": self.node(nid).source_turn,
                 "history": list(self.node(nid).history),
+                "disputed_values": list(self.node(nid).disputed_values),
                 "depends_on": self.depends_on(nid),
                 "specs": dict(self.node(nid).specs),
                 "check_results": dict(self.node(nid).check_results),
