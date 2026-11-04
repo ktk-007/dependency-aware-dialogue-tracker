@@ -1,14 +1,15 @@
 """Hybrid Qwen LM + canonical multi-attribute & event-classified extractor.
 
-Implements the DARC Full Overhaul Specification:
-1. Canonical slot ontology & alias normalization (prevents duplicate slots like screen_size vs screen_size_inch).
-2. Speech-act / event classification:
-   - ADDITION, CLARIFICATION, CANDIDATE (multi-valued alternatives like Lenovo & ASUS),
-     QUESTION (undecided inquiries like 'Is i5 enough or i7?'), TENTATIVE/AMBIGUOUS ('Maybe increase budget'),
-     EXPLICIT_REVISION ('Decided on ASUS instead of Lenovo'), CONTRADICTION ('Exactly 14-inch and 17-inch'),
-     WITHDRAWAL.
-3. Multi-valued purpose lists ('programming, Python projects, movies, light gaming') and weight/lifespan constraints.
-4. Idempotency: restating the same fact or replaying a turn produces zero duplicate nodes.
+Implements both the DARC Full Overhaul Specification (OBS-01..OBS-08, T01..T12)
+and the Repair & Upgrade Engineering Checklist (T1..T10):
+1. Separated budget concepts: numeric budget (target/max_budget), budget_flexibility (RELAX/TIGHTEN),
+   and candidate_price attached directly to the candidate decision (never an orphan 'cost' assumption).
+2. Strict slot-type protection: never overwrite numeric budget with a product/brand name; ask CLARIFY
+   when a budget revision has no numeric amount ('adjust it for Dell', 'Revise the total budget').
+3. Canonical entity & decision identity resolution: 'Dell XPS 15' and 'Dell XPS' resolve to the same
+   decision node rather than creating D1, D2, D3 duplicates.
+4. Auditable hardware requirement tracking: flags underspecified requirements ('decent VRAM') and marks
+   candidate decisions with unverified RAM/storage/GPU/SKU specs so UNKNOWN never silently becomes PASS.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import json
 import re
 from typing import Any
 
-from graph.engine import DependencyGraph, NodeType, Status
+from graph.engine import DependencyGraph, NodeType, Status, validate_slot_value
 from graph.schema import OpList, parse_ops
 
 HOTEL_OPEN = [
@@ -44,7 +45,8 @@ CANONICAL_SLOTS: dict[str, str] = {
     "total budget": "budget",
     "max_budget": "budget",
     "price_limit": "budget",
-    "price": "budget",
+    "budget_flexibility": "budget_flexibility",
+    "flexibility": "budget_flexibility",
     "processor": "processor",
     "cpu": "processor",
     "processor_type": "processor",
@@ -90,7 +92,13 @@ CANONICAL_SLOTS: dict[str, str] = {
     "guests": "guests",
     "people": "guests",
     "passengers": "guests",
+    "goal": "goal",
 }
+
+# Slots that Qwen must never create as standalone orphan assumptions
+FORBIDDEN_ORPHAN_SLOTS = frozenset({
+    "cost", "price", "candidate_price", "laptop_cost", "item_cost", "amount", "model", "product",
+})
 
 
 def canonical_slot(raw_label: str) -> str:
@@ -111,6 +119,15 @@ def normalize_slot_value(slot: str, value: Any) -> Any:
     return value
 
 
+def canonical_entity_name(raw_name: str) -> str:
+    """Normalize a product/model name for identity resolution."""
+    s = re.sub(r"\s+", " ", raw_name.strip())
+    inferred = _infer_brand_from_model(s)
+    if inferred and not s.lower().startswith(inferred.lower()):
+        s = f"{inferred} {s}"
+    return s
+
+
 _RAM_RE = re.compile(r"\b(\d+)\s*gb\s+ram\b|\bram\s*(?:of|:|=|at least|minimum)?\s*(\d+)\s*gb\b", re.IGNORECASE)
 _STORAGE_RE = re.compile(r"\b(\d+)\s*(gb|tb)\s*(?:ssd|nvme|hdd|storage)\b", re.IGNORECASE)
 _GENERIC_GB_RE = re.compile(r"\b(\d+)\s*gb\b", re.IGNORECASE)
@@ -125,8 +142,8 @@ _BRAND_RE = re.compile(
 _MODEL_RE = re.compile(
     r"\b("
     r"(?:Dell\s+)?(?:Inspiron|XPS|Alienware|Latitude|Vostro)(?:\s+\d{1,4})?|"
-    r"(?:HP\s+)?(?:Pavilion|Envy|Omen|Spectre|Victus|EliteBook)(?:\s+\d{1,4})?|"
-    r"(?:Lenovo\s+)?(?:ThinkPad|IdeaPad|Legion|Yoga|LOQ)(?:\s+(?:X1|T\d+|E\d+|\d{1,4}|Pro|Slim))?|"
+    r"(?:HP\s+)?(?:Pavilion|Envy|Omen|Spectre|Victus|EliteBook)(?:\s+(?:x360|\d{1,4}))?|"
+    r"(?:Lenovo\s+)?(?:ThinkPad|IdeaPad|Legion|Yoga|LOQ)(?:\s+(?:X1|T\d+|E\d+|\d{1,4}|Pro|Slim(?:\s+\d+)?))?|"
     r"(?:ASUS\s+)?(?:Vivobook|Zenbook|ROG(?:\s+Zephyrus|\s+Strix)?|TUF(?:\s+Gaming)?)(?:\s+(?:G\d+|M\d+|F\d+|\d{1,4}))?|"
     r"(?:Acer\s+)?(?:Swift|Aspire|Predator|Nitro)(?:\s+\d{1,4})?|"
     r"(?:Apple\s+)?MacBook\s+(?:Air|Pro)(?:\s+M[1-4](?:\s+Pro|\s+Max)?)?|"
@@ -158,16 +175,19 @@ _GPU_RE = re.compile(
     r"\b(RTX\s*\d{4}(?:\s*Ti)?|GTX\s*\d{4}|Radeon\s+RX\s*\d{4}|integrated(?:\s+graphics|\s+gpu)?|dedicated(?:\s+graphics|\s+gpu)?)\b",
     re.IGNORECASE,
 )
+_UNDERSPECIFIED_VRAM_RE = re.compile(r"\b(decent|good|enough|sufficient|plenty\s+of)\s+vram\b", re.IGNORECASE)
 _OS_RE = re.compile(r"\b(Windows(?:\s*11|\s*10)?|macOS|Linux|Ubuntu|ChromeOS)\b", re.IGNORECASE)
 _COLOR_RE = re.compile(r"\b(silver|black|space\s+gr[ae]y|gr[ae]y|blue|white|gold|midnight|starlight)\b", re.IGNORECASE)
 
 _PURPOSE_ITEMS = [
     ("machine learning", re.compile(r"\bmachine\s+learning\b", re.I)),
+    ("ML/DL", re.compile(r"\b(ml\s*/\s*dl|deep\s+learning)\b", re.I)),
     ("programming", re.compile(r"\b(programming|coding|software\s+development)\b", re.I)),
     ("Python projects", re.compile(r"\bpython(?:\s+projects?)?\b", re.I)),
     ("movies", re.compile(r"\b(movies?|streaming|watching\s+videos|media)\b", re.I)),
     ("light gaming", re.compile(r"\blight\s+gaming\b", re.I)),
-    ("gaming", re.compile(r"(?<!light\s)\bgaming\b", re.I)),
+    ("occasional gaming", re.compile(r"\boccasional\s+gaming\b", re.I)),
+    ("gaming", re.compile(r"(?<!light\s)(?<!occasional\s)\bgaming\b", re.I)),
     ("video editing", re.compile(r"\bvideo\s+editing\b", re.I)),
     ("office work", re.compile(r"\boffice\s+work\b", re.I)),
     ("college", re.compile(r"\b(college|university|school|student)\b", re.I)),
@@ -201,6 +221,23 @@ _PARKING_RE = re.compile(r"\b(free\s+parking|parking)\b", re.IGNORECASE)
 _WIFI_RE = re.compile(r"\b(free\s+wifi|free\s+wi-fi|wifi|wi-fi|internet)\b", re.IGNORECASE)
 
 _BUDGET_WORDS = re.compile(r"\b(budget|spend|afford|limit|maximum|under|per night|price|up to|below|around)\b", re.IGNORECASE)
+_FLEXIBILITY_CUES = re.compile(
+    r"\b(willing\s+to\s+stretch|stretch\s+(?:my\s+)?budget|flexible\s+with\s+budget|more\s+flexible|budget\s+is\s+flexible|can\s+stretch)\b",
+    re.IGNORECASE,
+)
+_HARD_MAX_CUES = re.compile(
+    r"\b(cannot\s+exceed|can'?t\s+exceed|under\s+any\s+circumstances|hard\s+cap|strict\s+maximum|strict\s+limit|must\s+not\s+exceed)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_BUDGET_REVISE_CUES = re.compile(
+    r"\b(adjust\s+(?:it|the\s+budget)|revise\s+(?:the\s+)?(?:total\s+)?budget|change\s+(?:the\s+)?(?:total\s+)?budget|update\s+(?:the\s+)?(?:total\s+)?budget)\b",
+    re.IGNORECASE,
+)
+_REAFFIRM_MODEL_CUES = re.compile(
+    r"\b(still\s+prefer|still\s+want|still\s+like|keep\s+preferring|reaffirm)\b",
+    re.IGNORECASE,
+)
+
 _HOTEL_WORDS = re.compile(r"\b(hotel|resort|stay|accommodation|hostel|airbnb|guesthouse|room)\b", re.IGNORECASE)
 _RESTAURANT_WORDS = re.compile(r"\b(restaurant|dinner|lunch|table|eat|food|dine|dining|bistro)\b", re.IGNORECASE)
 _TRAIN_WORDS = re.compile(r"\b(train|rail|ticket|depart|arrive|station)\b", re.IGNORECASE)
@@ -228,7 +265,7 @@ _TENTATIVE_CUES = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_REVISION_CUES = re.compile(
-    r"\b(actually|change|update|revised?|instead(?:\s+of)?|rather\s+than|only|reduce|increase|cut|dropped|moved|up\s+to|make\s+it|switch(?:\s+to)?|decided\s+on)\b",
+    r"\b(actually|change|update|revised?|instead(?:\s+of)?|rather\s+than|only|reduce|increase|cut|dropped|moved|up\s+to|make\s+it|switch(?:\s+to)?|decided\s+on|cannot\s+exceed)\b",
     re.IGNORECASE,
 )
 _SIMULTANEOUS_CONFLICT_CUES = re.compile(
@@ -253,6 +290,18 @@ def _parse_storage(text: str) -> str | None:
     if not m:
         return None
     return f"{m.group(1)}{m.group(2).upper()} SSD"
+
+
+def _detect_currency(text: str) -> str:
+    if "₹" in text or re.search(r"\brs\.?\b|\binr\b", text, re.I):
+        return "INR"
+    if "£" in text or re.search(r"\bgbp\b", text, re.I):
+        return "GBP"
+    if "€" in text or re.search(r"\beur\b", text, re.I):
+        return "EUR"
+    if "$" in text or re.search(r"\busd\b", text, re.I):
+        return "USD"
+    return ""
 
 
 def _parse_money(text: str) -> float | None:
@@ -322,7 +371,7 @@ def _extract_purposes(message: str) -> list[str]:
     found: list[str] = []
     for label, pat in _PURPOSE_ITEMS:
         if pat.search(message):
-            if label == "gaming" and "light gaming" in found:
+            if label == "gaming" and ("light gaming" in found or "occasional gaming" in found):
                 continue
             if label not in found:
                 found.append(label)
@@ -361,6 +410,20 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                     return op["id"]
         return None
 
+    def _find_existing_decision(model_label: str) -> str | None:
+        """Resolve canonical entity / abbreviated model references (e.g. 'Dell XPS' -> 'Dell XPS 15')."""
+        norm = canonical_entity_name(model_label).lower()
+        for nid in existing_ids:
+            n = graph.node(nid)
+            if n.type == NodeType.DECISION and n.status != Status.RETRACTED:
+                existing_norm = canonical_entity_name(n.label).lower()
+                if existing_norm == norm:
+                    return nid
+                # Prefix match for family references (e.g. 'dell xps' matches 'dell xps 15')
+                if norm.startswith(existing_norm + " ") or existing_norm.startswith(norm + " "):
+                    return nid
+        return None
+
     def _upsert_assumption(
         label: str,
         value: Any,
@@ -368,6 +431,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         status: str = "active",
         modality: str = "committed",
         event_type: str = "ADDITION",
+        unit: str = "",
     ) -> str:
         cslot = canonical_slot(label)
         norm_val = normalize_slot_value(cslot, value)
@@ -375,8 +439,9 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         if aid and aid in existing_ids:
             cur_val = normalize_slot_value(cslot, graph.value(aid))
             cur_status = graph.status(aid).value
-            # Idempotency check (T04 / T11): if same value and status, do not create duplicate or false revision
-            if str(cur_val).lower() == str(norm_val).lower() and cur_status == status:
+            cur_mod = graph.node(aid).modality
+            # Idempotency check (T04 / T11): if same value, status, and modality, do not emit duplicate REVISE
+            if str(cur_val).lower() == str(norm_val).lower() and cur_status == status and cur_mod == modality:
                 if _CONFIRM_WORDS.search(message):
                     ops.append({"op": "CONFIRM", "id": aid})
                 return aid
@@ -387,6 +452,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                 "status": status,
                 "modality": modality,
                 "event_type": event_type if event_type != "ADDITION" else "EXPLICIT_REVISION",
+                "provenance": message.strip()[:120],
             })
             return aid
         if aid:
@@ -401,10 +467,12 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
             "modality": modality,
             "event_type": event_type,
             "provenance": message.strip()[:120],
+            "unit": unit,
         })
         return new_id
 
     money = _parse_money(message)
+    currency = _detect_currency(message)
     ram = _parse_ram(message)
     storage = _parse_storage(message)
     all_screens = [f"{m.group(1)}-inch" for m in _SCREEN_RE.finditer(message)]
@@ -415,6 +483,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     model_m = _MODEL_RE.search(message)
     all_cpus = list(dict.fromkeys(_normalize_cpu(m.group(1)) for m in _CPU_RE.finditer(message)))
     all_gpus = list(dict.fromkeys(_normalize_gpu(m.group(1)) for m in _GPU_RE.finditer(message)))
+    has_underspecified_vram = bool(_UNDERSPECIFIED_VRAM_RE.search(message))
     os_m = _OS_RE.search(message)
     color_m = _COLOR_RE.search(message)
     purposes = _extract_purposes(message)
@@ -430,15 +499,52 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     is_change = bool(_EXPLICIT_REVISION_CUES.search(message))
     is_simultaneous_conflict = bool(_SIMULTANEOUS_CONFLICT_CUES.search(message))
     is_decision_msg = bool(_DECISION_WORDS.search(message)) and not is_question and not is_candidate_msg
+    is_flexible_msg = bool(_FLEXIBILITY_CUES.search(message))
+    is_hard_max_msg = bool(_HARD_MAX_CUES.search(message))
+    is_ambiguous_budget_rev = bool(_AMBIGUOUS_BUDGET_REVISE_CUES.search(message)) and money is None
+    is_reaffirm_model = bool(_REAFFIRM_MODEL_CUES.search(message))
 
     is_comparison_req = bool(
         re.search(
-            r"\b(compare\s+both|compare|comparison|which\s+(?:one\s+)?fits|recommend\s+a\s+laptop|laptop\s+recommendation|laptop\s+comparison)\b",
+            r"\b(compare\s+both|compare|comparison|which\s+(?:one\s+)?fits|recommend\s+a\s+laptop|laptop\s+recommendation|laptop\s+comparison|what\s+still\s+works|show\s+me\s+what\s+still\s+works)\b",
             message,
             re.I,
         )
     )
-    # 0. Candidate clarification without new entities and not a comparison request
+
+    # 0a. T1: Pure goal statement ("I'm thinking about buying a laptop.") without any constraints yet
+    if (
+        re.search(r"\b(thinking\s+about\s+buying|want\s+to\s+buy|looking\s+to\s+buy)\s+(?:a\s+)?(?:new\s+)?laptop\b", message, re.I)
+        and money is None and ram is None and not all_brands and not purposes
+        and not all_screens and not all_cpus and not all_gpus and not storage and not model_m
+    ):
+        _upsert_assumption("goal", "buy a laptop", status="active", modality="committed", event_type="ADDITION")
+        return parse_ops(json.dumps({"ops": ops}))
+
+    # 0b. T7: Ambiguous budget adjustment without a numeric value ("I'm flexible with budget now; adjust it for Dell", "Revise the total budget")
+    if is_ambiguous_budget_rev:
+        if is_flexible_msg:
+            _upsert_assumption("budget_flexibility", "flexible", status="active", modality="preference", event_type="RELAX")
+        ops.append({
+            "op": "CLARIFY",
+            "slot": "budget",
+            "question": "Please specify the exact numeric maximum budget (e.g., in ₹) you would like to set.",
+            "reason": "Ambiguous budget revision without a numeric value; refusing to overwrite budget with a non-numeric label.",
+        })
+        return parse_ops(json.dumps({"ops": ops}))
+
+    # 0c. T6: Pure budget flexibility relaxation ("I'm willing to stretch my budget.") without a new number
+    if is_flexible_msg and money is None and not is_ambiguous_budget_rev:
+        _upsert_assumption(
+            "budget_flexibility",
+            "willing to stretch",
+            status="active",
+            modality="preference",
+            event_type="RELAX",
+        )
+        return parse_ops(json.dumps({"ops": ops}))
+
+    # 0d. Candidate clarification without new entities and not a comparison request
     if is_candidate_msg and not is_comparison_req and not all_brands and not all_cpus and not all_screens and money is None:
         return parse_ops(json.dumps({"ops": []}))
 
@@ -456,7 +562,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                 or (_LAPTOP_WORDS.search(message) and (_LAPTOP_WORDS.search(n.label) or n.type == NodeType.DECISION))
                 or (_RESTAURANT_WORDS.search(message) and _RESTAURANT_WORDS.search(n.label))
                 or (_TRAIN_WORDS.search(message) and _TRAIN_WORDS.search(n.label))
-                or ( re.search(r"\b(gpu|graphics)\b", message, re.I) and canonical_slot(n.label) == "gpu")
+                or (re.search(r"\b(gpu|graphics)\b", message, re.I) and canonical_slot(n.label) == "gpu")
                 or (nid.lower() in message.lower())
             ):
                 ops.append({"op": "RETRACT", "id": nid})
@@ -514,27 +620,44 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         return parse_ops(json.dumps({"ops": []}))
 
     is_general_goal = (
-        bool(re.search(r"\b(want\s+to\s+buy|looking\s+to\s+buy|need\s+to\s+buy|buying)\s+(?:a\s+)?(?:new\s+)?laptop\b", message, re.I))
+        bool(re.search(r"\b(want\s+to\s+buy|looking\s+to\s+buy|need\s+to\s+buy|buying|thinking\s+about\s+buying)\s+(?:a\s+)?(?:new\s+)?laptop\b", message, re.I))
         or bool(_BUDGET_WORDS.search(message))
+        or is_hard_max_msg
     )
     choosing_specific_item = is_decision_msg and not is_change and not is_comparison_req and not is_general_goal
 
-    # 5. Budget assumption
+    # When a specific candidate model is priced (e.g. "I'm thinking about Dell XPS 15 at ₹200,000"),
+    # money is the candidate's price, NOT a budget revision!
+    is_candidate_price_only = bool(model_m and money is not None and not _BUDGET_WORDS.search(message) and not is_hard_max_msg)
+
+    # 5. Budget assumption & Flexibility / Hard-cap separation (Section 2.1, T2, T8, T9)
     budget_id = _find_assumption("budget")
-    if money is not None and (_BUDGET_WORDS.search(message) or (budget_id and is_change)) and not choosing_specific_item:
+    if (
+        money is not None
+        and (_BUDGET_WORDS.search(message) or is_hard_max_msg or (budget_id and is_change))
+        and not choosing_specific_item
+        and not is_candidate_price_only
+    ):
         if is_budget_tentative:
-            # Tentative budget possibility -> do not overwrite active committed budget
             if not budget_id:
-                budget_id = _upsert_assumption("budget", money, status="tentative", modality="tentative", event_type="AMBIGUOUS")
+                budget_id = _upsert_assumption("budget", money, status="tentative", modality="tentative", event_type="AMBIGUOUS", unit=currency)
         else:
             was_existing = budget_id is not None
+            b_modality = "hard_constraint" if is_hard_max_msg else "committed"
+            b_event = "TIGHTEN" if is_hard_max_msg else ("EXPLICIT_REVISION" if was_existing else "ADDITION")
             budget_id = _upsert_assumption(
                 "budget",
                 money,
                 status="active",
-                modality="committed",
-                event_type="EXPLICIT_REVISION" if was_existing else "ADDITION",
+                modality=b_modality,
+                event_type=b_event,
+                unit=currency,
             )
+            if is_flexible_msg:
+                _upsert_assumption("budget_flexibility", "flexible", status="active", modality="preference", event_type="RELAX")
+            elif is_hard_max_msg and _find_assumption("budget_flexibility"):
+                _upsert_assumption("budget_flexibility", "hard_cap", status="active", modality="hard_constraint", event_type="TIGHTEN")
+
             loc_id_now = _find_assumption("location")
             if was_existing and is_change:
                 search_decs = [
@@ -570,11 +693,15 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     if _WIFI_RE.search(message) and not choosing_specific_item:
         _upsert_assumption("internet", "no" if re.search(r"\bno\s+(?:wifi|internet)\b", message, re.I) else "yes")
 
-    # 6. Brand handling: Multi-brand Candidate Sets vs Explicit Selection/Revision (OBS-01, OBS-04, T01, T08)
-    if all_brands and not choosing_specific_item:
+    # 6. Brand handling: Multi-brand Candidate Sets vs Explicit Selection/Revision vs Reaffirmation
+    if all_brands and not choosing_specific_item and not is_candidate_price_only:
         is_explicit_replace = bool(re.search(r"\b(instead\s+of|rather\s+than|switch\s+(?:from|to)|decided\s+on|over)\b", message, re.I))
-        if len(all_brands) >= 2 and not is_explicit_replace:
-            # Candidate set (T01: "I'm considering Lenovo and ASUS")
+        cur_b_id = _find_assumption("brand")
+        if is_reaffirm_model and cur_b_id and cur_b_id in existing_ids:
+            # T9: "I still prefer Dell XPS 15." -> Do not overwrite ["Dell", "HP"] candidate set with a false revision
+            pass
+        elif len(all_brands) >= 2 and not is_explicit_replace:
+            # Candidate set (T01: "I'm considering Lenovo and ASUS", T2: "considering Dell or HP")
             _upsert_assumption(
                 "brand",
                 all_brands,
@@ -583,7 +710,6 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                 event_type="CANDIDATE",
             )
         elif is_candidate_msg and not is_explicit_replace:
-            cur_b_id = _find_assumption("brand")
             if cur_b_id and cur_b_id in existing_ids:
                 cur_v = graph.value(cur_b_id)
                 merged_b = list(dict.fromkeys((cur_v if isinstance(cur_v, list) else [cur_v]) + all_brands))
@@ -592,9 +718,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                 _upsert_assumption("brand", all_brands, status="candidate", modality="candidate", event_type="CANDIDATE")
         else:
             # Single committed brand or explicit revision ("I have decided on ASUS instead of Lenovo" - T08)
-            cur_b_id = _find_assumption("brand")
             if is_explicit_replace and len(all_brands) >= 2:
-                # In "decided on X instead of Y" or "instead of Y, switch to X":
                 m_instead = re.search(r"(\w+)\s+(?:instead\s+of|rather\s+than|over)\s+(\w+)", message, re.I)
                 if m_instead and _BRAND_RE.fullmatch(m_instead.group(1)):
                     chosen_b = _canonical_brand(m_instead.group(1))
@@ -610,12 +734,12 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                 modality="committed",
                 event_type="EXPLICIT_REVISION" if (cur_b_id or is_explicit_replace) else "ADDITION",
             )
-    elif model_m and not choosing_specific_item and is_change:
+    elif model_m and not choosing_specific_item and not is_candidate_price_only and not is_reaffirm_model and is_change:
         inferred = _infer_brand_from_model(model_m.group(1))
         if inferred:
             _upsert_assumption("brand", inferred, status="active", modality="committed", event_type="EXPLICIT_REVISION")
 
-    # 7. Processor & GPU handling: Question/Consideration vs Commitment (OBS-03 / T03)
+    # 7. Processor & GPU handling: Question/Consideration vs Commitment vs Underspecified VRAM (OBS-03, T03, T4)
     if all_cpus and not choosing_specific_item:
         if is_question:
             q_val = " vs ".join(all_cpus) + " (undecided)" if len(all_cpus) >= 2 else f"{all_cpus[0]}? (undecided)"
@@ -629,17 +753,26 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         if is_question:
             q_val = " vs ".join(all_gpus) + " (undecided)" if len(all_gpus) >= 2 else f"{all_gpus[0]}? (undecided)"
             _upsert_assumption("gpu", q_val, status="question", modality="question", event_type="QUESTION")
+        elif has_underspecified_vram:
+            gpu_val = f"{all_gpus[0]} GPU (decent VRAM - underspecified)"
+            _upsert_assumption("gpu", gpu_val, status="active", modality="hard_constraint", event_type="ADDITION")
+            ops.append({
+                "op": "CLARIFY",
+                "slot": "gpu",
+                "question": "What minimum VRAM capacity (e.g., 6GB or 8GB VRAM) do you require for 'decent VRAM'?",
+                "reason": "'decent VRAM' is underspecified; a measurable minimum is required for hardware validation.",
+            })
         else:
             _upsert_assumption("gpu", all_gpus[0], status="active", modality="committed")
 
     if storage and not choosing_specific_item:
-        _upsert_assumption("storage", storage)
+        _upsert_assumption("storage", storage, unit="TB" if "TB" in storage else "GB")
 
     if len(all_screens) == 1 and not choosing_specific_item:
-        _upsert_assumption("screen_size", all_screens[0])
+        _upsert_assumption("screen_size", all_screens[0], unit="inch")
 
     if weight_m and not choosing_specific_item:
-        _upsert_assumption("weight_limit", f"≤ {weight_m.group(1)}kg")
+        _upsert_assumption("weight_limit", f"≤ {weight_m.group(1)}kg", unit="kg")
 
     if lifespan_m and not choosing_specific_item:
         _upsert_assumption("lifespan", f"{lifespan_m.group(1).strip()} years")
@@ -654,13 +787,12 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         re.search(r"\b(must|need|at least|minimum|require|want|with|have|change|update|actually)\b", message, re.I)
         or not _find_assumption("min_ram_gb")
     ):
-        _upsert_assumption("min_ram_gb", ram)
+        _upsert_assumption("min_ram_gb", ram, unit="GB")
 
-    # 8. Purpose / Use-case list retention (OBS-08 / T05)
+    # 8. Purpose / Use-case list retention (OBS-08 / T05 / T3)
     if purposes:
         cur_p_id = _find_assumption("purpose")
         if len(purposes) == 1 and purposes[0] == "machine learning" and not cur_p_id:
-            # Keep exact string compatibility with DARC Blueprint turn 2 ("machine_learning")
             _upsert_assumption("purpose", "machine_learning")
         else:
             if cur_p_id and cur_p_id in existing_ids:
@@ -811,14 +943,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         })
         return parse_ops(json.dumps({"ops": ops}))
 
-    # Laptop / model selection or comparison request (OBS-05, T02, T06)
-    is_comparison_req = bool(
-        re.search(
-            r"\b(compare\s+both|compare|comparison|which\s+(?:one\s+)?fits|recommend\s+a\s+laptop|laptop\s+recommendation|laptop\s+comparison)\b",
-            message,
-            re.I,
-        )
-    )
+    # Laptop / model selection or comparison request (OBS-05, T02, T06, T5, T9, T10)
     has_laptop_context = any(
         x is not None
         for x in (
@@ -834,9 +959,15 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
             or (choosing_specific_item and (all_brands or ram is not None or money is not None or all_cpus or all_gpus))
         )
         and not _RETRACT_WORDS.search(message)
-        and not (is_change and not is_decision_msg and not is_comparison_req)
+        and not (is_change and not is_decision_msg and not is_comparison_req and not model_m)
     ):
-        did = _next_local("D")
+        # If the user is reaffirming an existing candidate (T9: "Actually, my budget cannot exceed ₹150,000... I still prefer Dell XPS 15"),
+        # reuse its existing decision ID and do NOT create a duplicate decision or overwrite its price with the new budget!
+        if model_m and is_reaffirm_model:
+            existing_did = _find_existing_decision(model_m.group(1))
+            if existing_did:
+                return parse_ops(json.dumps({"ops": ops}))
+
         # Exclude QUESTION/TENTATIVE nodes from hard dependencies (Section 7.3)
         def _is_hard_dep(aid: str | None) -> bool:
             if not aid:
@@ -857,14 +988,14 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
         cs: list[dict[str, Any]] = []
 
         if is_comparison_req and not model_m and not choosing_specific_item:
-            # Comparison / recommendation decision node (T02, T06)
-            existing_comp = [
+            # If concrete candidate decision already exists (e.g. T10: "Show me what still works within that budget"),
+            # do not create a duplicate comparison decision; evaluate existing candidates against active constraints.
+            existing_decs = [
                 nid for nid in existing_ids
-                if graph.node(nid).type == NodeType.DECISION
-                and graph.status(nid) != Status.RETRACTED
-                and "comparison" in graph.node(nid).label.lower()
+                if graph.node(nid).type == NodeType.DECISION and graph.status(nid) != Status.RETRACTED
             ]
-            if not existing_comp and all_laptop_deps:
+            if not existing_decs and all_laptop_deps:
+                did = _next_local("D")
                 b_val = graph.value(brand_id) if (brand_id and brand_id in existing_ids) else (all_brands if all_brands else None)
                 comp_val = " vs ".join(b_val) if isinstance(b_val, list) else (str(b_val) if b_val else "Candidate Evaluation")
                 ops.append({
@@ -899,6 +1030,7 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
             cs.append({"type": "allowed_values", "source_id": color_id, "allowed": [color_m.group(1).lower()]})
 
         if ram is not None and money is None and not model_m:
+            did = _next_local("D")
             deps = list(dict.fromkeys([x for x in (ram_id, budget_id, *all_laptop_deps) if x]))
             if ram_id:
                 cs.append({"type": "min_value", "source_id": ram_id})
@@ -909,18 +1041,20 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                 "value": ram,
                 "depends_on": deps,
                 "constraints": cs,
+                "specs": {"ram_gb": ram, "evidence_source": "user-provided"},
             })
             return parse_ops(json.dumps({"ops": ops}))
 
         if model_m:
-            mod_name = re.sub(r"\s+", " ", model_m.group(1).strip())
-            if chosen_brand and not mod_name.lower().startswith(chosen_brand.lower()):
-                mod_name = f"{chosen_brand} {mod_name}"
-            label = mod_name
+            label = canonical_entity_name(model_m.group(1))
+            existing_did = _find_existing_decision(label)
+            did = existing_did if existing_did else _next_local("D")
         elif chosen_brand:
             label = f"{chosen_brand} laptop"
+            did = _next_local("D")
         else:
             label = "laptop recommendation"
+            did = _next_local("D")
 
         if budget_id and money is not None:
             cs.append({"type": "budget_total", "budget_id": budget_id})
@@ -929,6 +1063,23 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
             req_ram = graph.value(ram_id) if ram_id in existing_ids else None
             if isinstance(req_ram, (int, float)) and ram < req_ram:
                 cs.append({"type": "allowed_values", "source_id": ram_id, "allowed": [ram]})
+
+        specs: dict[str, Any] = {"evidence_source": "user-provided"}
+        if chosen_brand:
+            specs["brand"] = chosen_brand
+        if money is not None:
+            specs["price"] = money
+        if ram is not None:
+            specs["ram_gb"] = ram
+        if storage is not None:
+            specs["storage"] = storage
+        if all_gpus:
+            specs["gpu"] = all_gpus[0]
+
+        # Section 8: If the user has active storage / GPU requirements in the graph that this candidate mention
+        # did not verify (e.g. T5: "I'm thinking about Dell XPS 15 at ₹200,000"), mark unverified_specs=True
+        if (storage_id and storage is None) or (gpu_id and not all_gpus):
+            specs["unverified_specs"] = True
 
         val: Any = money if money is not None else (ram if ram is not None else label)
         deps = list(dict.fromkeys([x for x in (budget_id, purpose_id, ram_id, pref_id, *all_laptop_deps) if x]))
@@ -939,6 +1090,9 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
             "value": val,
             "depends_on": deps,
             "constraints": cs,
+            "unit": currency,
+            "specs": specs,
+            "provenance": message.strip()[:120],
         })
         return parse_ops(json.dumps({"ops": ops}))
 
@@ -965,20 +1119,25 @@ def extract(
     host: str = "http://localhost:11434",
     use_lm: bool = False,
 ) -> tuple[OpList, str]:
-    """Extract ops from a user message with canonical slot deduplication and modality guardrails."""
+    """Extract ops from a user message with strict canonical slot deduplication, type safety, and modality guardrails."""
     rule_ops = rule_extract(message, graph)
     if use_lm:
         try:
             from app.qwen_extractor import extract_ops
 
-            # Do not let Qwen turn a question or tentative statement into hard assumptions
-            if _QUESTION_CUES.search(message) or _TENTATIVE_CUES.search(message) or _SIMULTANEOUS_CONFLICT_CUES.search(message):
+            # Never let Qwen override questions, tentative statements, conflicts, flexibility, or ambiguous budget revisions
+            if (
+                _QUESTION_CUES.search(message)
+                or _TENTATIVE_CUES.search(message)
+                or _SIMULTANEOUS_CONFLICT_CUES.search(message)
+                or _FLEXIBILITY_CUES.search(message)
+                or _AMBIGUOUS_BUDGET_REVISE_CUES.search(message)
+                or _HARD_MAX_CUES.search(message)
+            ):
                 return rule_ops, "qwen"
 
             q_ops = extract_ops(message, graph)
             if q_ops is not None and q_ops.ops:
-                if not rule_ops.ops:
-                    return q_ops, "qwen"
                 merged = [op.model_dump() for op in rule_ops.ops]
                 seen_canonical = {
                     canonical_slot(str(op.get("label", "")))
@@ -994,13 +1153,20 @@ def extract(
                 for qop in (o.model_dump() for o in q_ops.ops):
                     raw_lbl = str(qop.get("label", "")).strip()
                     cslot = canonical_slot(raw_lbl)
-                    if qop["op"] == "ADD_ASSUMPTION" and cslot and cslot not in seen_canonical:
+                    if not cslot or cslot in FORBIDDEN_ORPHAN_SLOTS:
+                        continue
+                    if qop["op"] == "ADD_ASSUMPTION" and cslot not in seen_canonical:
+                        norm_v = normalize_slot_value(cslot, qop.get("value"))
+                        try:
+                            validate_slot_value(cslot, norm_v)
+                        except ValueError:
+                            continue
                         i = 1
                         while f"A{i}" in used_ids:
                             i += 1
                         qop["id"] = f"A{i}"
                         qop["label"] = cslot
-                        qop["value"] = normalize_slot_value(cslot, qop.get("value"))
+                        qop["value"] = norm_v
                         used_ids.add(qop["id"])
                         seen_canonical.add(cslot)
                         merged.append(qop)

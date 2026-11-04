@@ -1,14 +1,14 @@
-"""Constraint checker: decides whether a STALE (or newly added) decision still holds."""
+"""Constraint checker: decides whether a STALE (or newly added) decision holds, with per-constraint PASS/FAIL/UNKNOWN auditing."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
 from numbers import Number
-from typing import Iterable
+from typing import Any, Iterable
 
 import networkx as nx
 
-from graph.engine import DependencyGraph, NodeType, Status
+from graph.engine import DependencyGraph, EdgeRelation, NodeType, Status
 
 
 class Verdict(str, Enum):
@@ -52,17 +52,24 @@ class BudgetTotal:
                     for c in members]
         active_or_stale = [
             c for c in members
-            if g.status(c) in (Status.ACTIVE, Status.STALE) and _is_num(g.value(c))
+            if g.status(c) in (Status.ACTIVE, Status.STALE, Status.UNCERTAIN, Status.NEEDS_REVALIDATION)
+            and _is_num(g.value(c))
         ]
         live = active_or_stale or [
             c for c in members
-            if g.status(c) != Status.RETRACTED and _is_num(g.value(c))
+            if g.status(c) not in (Status.RETRACTED, Status.SUPERSEDED) and _is_num(g.value(c))
         ]
         total = sum(g.value(c) for c in live)
         if total <= budget:
             verdict, reason = Verdict.VALID, f"total cost {total} <= budget {budget}"
+            for c in members:
+                if g.g.has_edge(self.budget_id, c):
+                    g.g.edges[self.budget_id, c]["relation"] = EdgeRelation.CONSTRAINS.value
         else:
             verdict, reason = Verdict.VIOLATED, f"total cost {total} > budget {budget}"
+            for c in members:
+                if g.g.has_edge(self.budget_id, c):
+                    g.g.edges[self.budget_id, c]["relation"] = EdgeRelation.CONFLICTS_WITH.value
         return [Result(c, verdict, reason) for c in members]
 
 
@@ -144,8 +151,124 @@ class Exclusive:
         return [Result(i, Verdict.VALID, "no conflicting choice") for i in live]
 
 
+def evaluate_decision_checks(g: DependencyGraph, nid: str) -> dict[str, dict[str, str]]:
+    """Compute auditable PASS / FAIL / UNKNOWN status for each upstream constraint on decision nid."""
+    if nid not in g.g or g.node(nid).type != NodeType.DECISION:
+        return {}
+    nd = g.node(nid)
+    specs = nd.specs or {}
+    checks: dict[str, dict[str, str]] = {}
+
+    for pred in g.depends_on(nid):
+        pa = g.node(pred)
+        slot = pa.label.strip().lower()
+        pval = pa.value
+        if pa.status == Status.CONFLICTED:
+            checks[slot] = {"status": "FAIL", "detail": f"Unresolved conflict on {slot}: {pval}"}
+            continue
+        if pa.status in (Status.QUESTION, Status.TENTATIVE):
+            checks[slot] = {"status": "UNKNOWN", "detail": f"{slot} is an uncommitted {pa.status.value}: {pval}"}
+            continue
+
+        if slot in ("budget", "max_budget"):
+            c_price = specs.get("price", nd.value if _is_num(nd.value) else None)
+            if _is_num(c_price) and _is_num(pval):
+                if float(c_price) <= float(pval):
+                    checks["budget"] = {
+                        "status": "PASS",
+                        "detail": f"Price {c_price:,} <= budget {pval:,} ({specs.get('evidence_source', 'user-provided')})",
+                    }
+                else:
+                    checks["budget"] = {
+                        "status": "FAIL",
+                        "detail": f"Price {c_price:,} exceeds active budget {pval:,}",
+                    }
+            else:
+                checks["budget"] = {"status": "UNKNOWN", "detail": "Candidate price or numeric budget not specified"}
+
+        elif slot == "min_ram_gb":
+            c_ram = specs.get("ram_gb")
+            if c_ram is None and _is_num(nd.value) and "gb" in nd.label.lower():
+                c_ram = nd.value
+            if _is_num(c_ram) and _is_num(pval):
+                if float(c_ram) >= float(pval):
+                    checks["min_ram_gb"] = {"status": "PASS", "detail": f"RAM {c_ram}GB >= required {pval}GB"}
+                else:
+                    checks["min_ram_gb"] = {"status": "FAIL", "detail": f"RAM {c_ram}GB < required {pval}GB"}
+            else:
+                checks["min_ram_gb"] = {
+                    "status": "UNKNOWN",
+                    "detail": f"Candidate RAM configuration not verified against required >= {pval}GB",
+                }
+
+        elif slot == "storage":
+            c_storage = specs.get("storage")
+            if c_storage:
+                if str(c_storage).lower() == str(pval).lower():
+                    checks["storage"] = {"status": "PASS", "detail": f"Storage {c_storage} matches required {pval}"}
+                else:
+                    checks["storage"] = {"status": "FAIL", "detail": f"Storage {c_storage} != required {pval}"}
+            else:
+                checks["storage"] = {
+                    "status": "UNKNOWN",
+                    "detail": f"Candidate storage configuration not verified against required {pval}",
+                }
+
+        elif slot == "gpu":
+            c_gpu = specs.get("gpu")
+            if "underspecified" in str(pval).lower() or "decent vram" in str(pval).lower():
+                checks["gpu"] = {
+                    "status": "UNKNOWN",
+                    "detail": f"GPU requirement ({pval}) has underspecified VRAM minimum and candidate GPU is unverified",
+                }
+            elif c_gpu:
+                if str(c_gpu).lower() == str(pval).lower():
+                    checks["gpu"] = {"status": "PASS", "detail": f"GPU {c_gpu} matches {pval}"}
+                else:
+                    checks["gpu"] = {"status": "FAIL", "detail": f"GPU {c_gpu} != required {pval}"}
+            else:
+                checks["gpu"] = {
+                    "status": "UNKNOWN",
+                    "detail": f"Candidate GPU/VRAM configuration not verified against required {pval}",
+                }
+
+        elif slot == "brand":
+            c_brand = specs.get("brand")
+            allowed_list = pval if isinstance(pval, list) else [pval]
+            if c_brand:
+                if any(str(c_brand).lower() == str(b).lower() for b in allowed_list):
+                    checks["brand"] = {
+                        "status": "PASS",
+                        "detail": f"Brand {c_brand} matches {pa.modality} {pval}",
+                    }
+                else:
+                    checks["brand"] = {
+                        "status": "FAIL",
+                        "detail": f"Brand {c_brand} does not match {pval}",
+                    }
+            else:
+                checks["brand"] = {"status": "PASS" if isinstance(pval, list) else "UNKNOWN", "detail": f"Brand preference: {pval}"}
+
+        elif slot == "purpose":
+            checks["purpose"] = {"status": "PASS", "detail": f"Use-case rationale recorded: {pval}"}
+
+    if specs.get("unverified_specs"):
+        checks["configuration"] = {
+            "status": "UNKNOWN",
+            "detail": f"Exact SKU/generation configuration for '{nd.label}' is not proven in evidence",
+        }
+        checks["evidence"] = {
+            "status": "PASS",
+            "detail": f"Price/candidate source: {specs.get('evidence_source', 'user-provided figure')}",
+        }
+
+    nd.check_results = checks
+    return checks
+
+
 def _decide(g: DependencyGraph, constraints: list, nid: str, found: list[Result]) -> Result:
-    stale = g.status(nid) == Status.STALE
+    stale = g.status(nid) in (Status.STALE, Status.NEEDS_REVALIDATION, Status.UNCERTAIN)
+    checks = evaluate_decision_checks(g, nid)
 
     ancestors = nx.ancestors(g.g, nid)
     conflicted = sorted(a for a in ancestors if g.status(a) == Status.CONFLICTED)
@@ -165,6 +288,18 @@ def _decide(g: DependencyGraph, constraints: list, nid: str, found: list[Result]
     if unclear:
         return Result(nid, Verdict.UNCLEAR, "; ".join(r.reason for r in unclear))
 
+    # Do not allow UNKNOWN hardware/configuration checks on candidate evaluations to silently pass
+    nd = g.node(nid)
+    if nd.specs.get("unverified_specs"):
+        unknown_slots = [k for k, v in checks.items() if v["status"] == "UNKNOWN"]
+        if unknown_slots:
+            passed_slots = [k for k, v in checks.items() if v["status"] == "PASS"]
+            return Result(
+                nid,
+                Verdict.UNCLEAR,
+                f"Checked {passed_slots or ['price']}: PASS, but required checks {unknown_slots} are UNKNOWN (unverified configuration)",
+            )
+
     if not found and g.depends_on(nid):
         return Result(nid, Verdict.UNCLEAR, "no constraint covers this decision")
 
@@ -172,7 +307,9 @@ def _decide(g: DependencyGraph, constraints: list, nid: str, found: list[Result]
         covered = set().union(*(c.covers for c in constraints if nid in c.nodes))
         needed = {
             a for a in ancestors
-            if g.node(a).type == NodeType.ASSUMPTION and g.status(a) not in (Status.QUESTION, Status.TENTATIVE)
+            if g.node(a).type == NodeType.ASSUMPTION
+            and g.status(a) not in (Status.QUESTION, Status.TENTATIVE)
+            and g.node(a).label not in ("budget_flexibility", "goal")
         }
         missing = sorted(needed - covered)
         if missing:
@@ -184,11 +321,11 @@ def _decide(g: DependencyGraph, constraints: list, nid: str, found: list[Result]
 
 def verify(g: DependencyGraph, constraints: list,
            extra_nodes: Iterable[str] = ()) -> list[Result]:
-    """Check every STALE node (plus extra_nodes, e.g. a decision just added).
+    """Check every STALE/UNCERTAIN node (plus extra_nodes, e.g. a decision just added).
 
-    VALID -> back to active, VIOLATED -> marked violated, UNCLEAR -> stays as is.
+    VALID -> back to active, VIOLATED -> marked violated, UNCLEAR -> marked uncertain (if unverified_specs) or stays stale.
     """
-    targets = [n for n in g.g.nodes if g.status(n) == Status.STALE]
+    targets = [n for n in g.g.nodes if g.status(n) in (Status.STALE, Status.NEEDS_REVALIDATION, Status.UNCERTAIN)]
     for n in extra_nodes:
         if n not in targets and g.status(n) != Status.RETRACTED:
             targets.append(n)
@@ -204,4 +341,6 @@ def verify(g: DependencyGraph, constraints: list,
             g.confirm(r.node_id)
         elif r.verdict == Verdict.VIOLATED:
             g.mark_violated(r.node_id)
+        elif r.verdict == Verdict.UNCLEAR and g.node(r.node_id).specs.get("unverified_specs"):
+            g.mark_uncertain(r.node_id)
     return results

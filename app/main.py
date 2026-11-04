@@ -19,14 +19,14 @@ st.set_page_config(
 
 import streamlit.components.v1 as components
 
-from app.analysis import answer_historical_query, belief_rows, detect_domain, fmt_value, impact, revision_pairs
+from app.analysis import answer_historical_query, belief_rows, detect_domain, evaluate_candidates_summary, fmt_value, impact, revision_pairs
 from app.ask_policy import Policy, decide, format_question
 from app.extractor import extract
 from app.graph_component import render_graph
 from app.ui_style import CSS
 from graph.constraints import Verdict
 from graph.neural_verifier import DEFAULT_CKPT
-from graph.schema import AddAssumption, AddDecision, Confirm, Conflict, OpList, Retract, Revise, parse_ops
+from graph.schema import AddAssumption, AddDecision, Clarify, Confirm, Conflict, OpList, Retract, Revise, parse_ops
 from graph.tracker import Tracker
 
 ROOT = Path(__file__).parent.parent
@@ -41,9 +41,13 @@ STATUS_COLOR = {
     "candidate": "#8b5cf6",
     "question": "#ca8a04",
     "tentative": "#64748b",
+    "uncertain": "#d97706",
+    "needs_revalidation": "#e05252",
     "conflicted": "#dc2626",
     "stale": "#e05252",
     "violated": "#b71c1c",
+    "superseded": "#64748b",
+    "alternative": "#8b5cf6",
     "retracted": "#90a4ae",
 }
 VIEWS = ["Chat", "Graph", "State", "Analysis", "Dataset", "Settings"]
@@ -163,10 +167,11 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
         conv["titled"] = True
 
     if not ss.tracking:
+        conv.setdefault("ignored_when_off", []).append(user_text.strip())
         conv["messages"].append({
             "role": "assistant", "time": now, "source": "off", "ops": [], "results": [], "policy": "off",
-            "text": "Dependency tracking is OFF, so I haven't recorded anything from that message. "
-                    "Turn it on in the header to track assumptions and decisions.",
+            "text": "Dependency tracking is OFF, so this turn was not recorded into the belief state or graph. "
+                    "Turn tracking ON in the header to record assumptions and decisions.",
         })
         return
 
@@ -204,6 +209,10 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
             banners.append({"kind": "bad", "text":
                             f"Unresolved Hard Conflict on {lbl} ({op.id}): {op.reason}. "
                             "Both claims are retained; please clarify which one to keep."})
+        elif isinstance(op, Clarify):
+            conv["events"].append((tstamp, "rev", f"Clarification needed on {op.slot}: {op.question}"))
+            actions.append(f"Ask clarification for {op.slot}: {op.question}")
+            banners.append({"kind": "warn", "text": f"Clarification needed ({op.slot}): {op.question} ({op.reason})"})
         elif isinstance(op, Retract):
             conv["events"].append((tstamp, "ret", f"Retracted {op.id}"))
             actions.append(f"Retract {op.id}.")
@@ -231,14 +240,14 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
             texts.append(f"Updated candidate options for {lbl}: {fmt_value(op.value)} (neither selected yet).")
         else:
             banners.append({"kind": "warn", "text":
-                            f"Change detected: your {lbl} has been updated from {fmt_value(olds[op.id])} → {fmt_value(op.value)}."})
+                            f"Change detected ({op.event_type}): your {lbl} has been updated from {fmt_value(olds[op.id])} → {fmt_value(op.value)}."})
     stale_old = [n for n in report.newly_stale if n in graph.g and graph.node(n).type.value == "decision"
-                 and graph.status(n).value in ("stale", "violated")]
+                 and graph.status(n).value in ("stale", "violated", "uncertain")]
     if revised and stale_old:
-        names = ", ".join(f"{n} ({graph.node(n).label})" for n in stale_old)
+        names = ", ".join(f"{n} ({graph.node(n).label} -> {graph.status(n).value})" for n in stale_old)
         lbl = labels_before.get(revised[0].id, "assumption")
-        tail = " I've re-run it with the new value." if new_decs else ""
-        texts.append(f"The previous decision {names} is now stale because it depended on the old {lbl}.{tail}")
+        tail = " I've re-evaluated it against active constraints." if new_decs else ""
+        texts.append(f"Downstream re-evaluation triggered for {names} after change to {lbl}.{tail}")
     for op in new_decs:
         actions.append(f"Generate {op.id}: {op.label}.") if revised else None
         res = next((r for r in report.results if r.node_id == op.id), None)
@@ -255,9 +264,11 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
             continue
         lbl = graph.node(r.node_id).label
         if r.verdict == Verdict.VIOLATED:
-            banners.append({"kind": "bad", "text": f"Conflict: {lbl} ({r.node_id}) is invalidated — {r.reason}."})
+            banners.append({"kind": "bad", "text": f"Conflict: {lbl} ({r.node_id}) fails constraint check — {r.reason}."})
+        elif r.verdict == Verdict.UNCLEAR and graph.node(r.node_id).specs.get("unverified_specs"):
+            banners.append({"kind": "warn", "text": f"Incomplete Verification on {lbl} ({r.node_id}): {r.reason}."})
         elif r.verdict == Verdict.VALID and r.node_id in report.newly_stale:
-            banners.append({"kind": "ok", "text": f"{lbl} ({r.node_id}) was re-validated and still holds."})
+            banners.append({"kind": "ok", "text": f"{lbl} ({r.node_id}) was re-validated and all checked constraints hold."})
     for op in ops.ops:
         if isinstance(op, Retract) and op.id in graph.g:
             banners.append({"kind": "warn", "text": f"Withdrawn: {graph.node(op.id).label} ({op.id})."})
@@ -268,23 +279,18 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
                and not (policy == Policy.ASK_BEFORE and graph.node(n).label.lower().startswith("search"))]
     question = format_question(policy if ask_ids else Policy.SILENT, ask_ids, graph)
     if not ops.ops:
-        hist_ans = answer_historical_query(user_text, graph)
-        if hist_ans:
-            texts.append(hist_ans)
+        if re.search(r"\b(what\s+still\s+works|within\s+that\s+budget|which\s+options\s+work)\b", user_text, re.I):
+            texts.append(evaluate_candidates_summary(graph))
+        else:
+            hist_ans = answer_historical_query(user_text, graph)
+            if hist_ans:
+                texts.append(hist_ans)
         if not texts:
             texts.append("Keeping your current state unchanged — no committed requirement was modified.")
     elif not (texts or banners or chips):
-        texts.append("Recorded: " + ", ".join(f"{op.op} {op.id}" for op in ops.ops) + ".")
+        texts.append("Recorded: " + ", ".join(f"{op.op} {getattr(op, 'id', getattr(op, 'slot', ''))}" for op in ops.ops) + ".")
 
     new_view = {n["id"]: (n["status"], json.dumps(n["value"], default=str)) for n in snap}
-    if ss.use_lm and source == "qwen":
-        try:
-            from app.qwen_extractor import chat_reply
-
-            notes = " ".join([b["text"] for b in banners] + texts)
-            texts = [chat_reply(conv["messages"][:-1], user_text, notes)]
-        except Exception:
-            pass
     conv["changed"] = [i for i, v in new_view.items() if conv["prev_view"].get(i) != v]
     conv["prev_view"] = new_view
     if actions:
@@ -292,6 +298,7 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
     conv["messages"].append({
         "role": "assistant", "time": now, "text": "\n".join(texts), "banners": banners,
         "chips": chips, "question": question, "source": source, "policy": policy.value,
+        "state_version": graph.state_version,
         "ops": [op.model_dump() for op in ops.ops],
         "results": [{"node_id": r.node_id, "verdict": r.verdict.value, "reason": r.reason}
                     for r in report.results],

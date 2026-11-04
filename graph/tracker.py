@@ -3,9 +3,9 @@ from dataclasses import dataclass, field
 import networkx as nx
 
 from graph.constraints import AllowedValues, BudgetTotal, Exclusive, MinValue, Result, Verdict, verify
-from graph.engine import DependencyGraph, NodeType, Status
+from graph.engine import DependencyGraph, NodeType, Status, infer_edge_relation
 from graph.schema import (AddAssumption, AddDecision, AllowedValuesSpec, BudgetTotalSpec,
-                          Confirm, Conflict, ExclusiveSpec, MinValueSpec, OpList, Retract, Revise)
+                          Clarify, Confirm, Conflict, ExclusiveSpec, MinValueSpec, OpList, Retract, Revise)
 
 
 @dataclass
@@ -14,6 +14,7 @@ class Report:
     results: list[Result] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     conflicts: list[dict] = field(default_factory=list)
+    clarifications: list[dict] = field(default_factory=list)
 
 
 class Tracker:
@@ -37,14 +38,21 @@ class Tracker:
                     return
             self.constraints.append(BudgetTotal(spec.budget_id, [nid]))
         elif isinstance(spec, AllowedValuesSpec):
+            for c in self.constraints:
+                if isinstance(c, AllowedValues) and c.node_id == nid and c.source_id == spec.source_id:
+                    c.allowed = frozenset(spec.allowed)
+                    return
             self.constraints.append(AllowedValues(nid, spec.source_id, frozenset(spec.allowed)))
         elif isinstance(spec, MinValueSpec):
+            for c in self.constraints:
+                if isinstance(c, MinValue) and c.node_id == nid and c.source_id == spec.source_id:
+                    return
             self.constraints.append(MinValue(nid, spec.source_id))
         elif isinstance(spec, ExclusiveSpec):
             self.constraints.append(Exclusive([nid, *spec.other_ids]))
 
     def _neural_verify(self, results: list[Result], newly_stale: list[str] = ()) -> list[Result]:
-        """Layer B: Run fine-tuned DeBERTa-v3 cross-encoder on UNCLEAR decisions."""
+        """Layer B: Run fine-tuned DeBERTa-v3 cross-encoder on UNCLEAR decisions for semantic compatibility."""
         stale_set = set(newly_stale)
         pre_checked: list[Result] = []
         for r in results:
@@ -59,7 +67,8 @@ class Tracker:
                 if na.status == Status.CONFLICTED:
                     conflict_reason = f"blocked by unresolved conflict on {a} ({na.label}: {na.value})"
                     break
-                if na.history and str(na.value).lower() not in dec_text:
+                # Only treat brand/slot history change as a hard conflict if the slot was revised to a single incompatible value
+                if na.history and na.label != "budget" and str(na.value).lower() not in dec_text:
                     for old_v in reversed(na.history):
                         candidates = old_v if isinstance(old_v, list) else [old_v]
                         for item in candidates:
@@ -93,6 +102,11 @@ class Tracker:
             if r.verdict != Verdict.UNCLEAR:
                 updated.append(r)
                 continue
+            nd = self.graph.node(r.node_id)
+            # Section 8 & 9: Never allow neural verifier to turn UNKNOWN hardware specification checks into VALID
+            if nd.specs.get("unverified_specs"):
+                updated.append(r)
+                continue
             ancestors = nx.ancestors(self.graph.g, r.node_id)
             if any(self.graph.status(a) in (Status.RETRACTED, Status.VIOLATED, Status.CONFLICTED) for a in ancestors):
                 updated.append(r)
@@ -111,7 +125,6 @@ class Tracker:
                     "assistant: which option would you like to choose",
                     prem_texts[0],
                 ]
-            nd = self.graph.node(r.node_id)
             if nd.label.lower().startswith("search ") and any(
                 other != r.node_id
                 and self.graph.node(other).label.lower().startswith("search ")
@@ -128,14 +141,14 @@ class Tracker:
                 updated.append(Result(
                     r.node_id,
                     Verdict.VIOLATED,
-                    f"DeBERTa-v3 neural verifier flagged contradiction (p={score.contradiction_prob:.2f})",
+                    f"DeBERTa-v3 semantic verifier flagged contradiction (p={score.contradiction_prob:.2f})",
                 ))
             elif score.label == "consistent" and r.node_id not in stale_set:
                 self.graph.confirm(r.node_id)
                 updated.append(Result(
                     r.node_id,
                     Verdict.VALID,
-                    f"DeBERTa-v3 neural verifier confirmed compatible (p={1.0 - score.contradiction_prob:.2f})",
+                    f"DeBERTa-v3 semantic verifier confirmed compatible (p={1.0 - score.contradiction_prob:.2f})",
                 ))
             else:
                 updated.append(Result(
@@ -147,6 +160,7 @@ class Tracker:
 
     def apply(self, ops: OpList) -> Report:
         g, report, extra_verify = self.graph, Report(), []
+        g.turn_counter += 1
         for op in ops.ops:
             try:
                 if isinstance(op, AddAssumption):
@@ -159,18 +173,45 @@ class Tracker:
                         modality=op.modality,
                         event_type=op.event_type,
                         provenance=op.provenance,
+                        unit=op.unit,
                     )
                 elif isinstance(op, AddDecision):
                     for spec in op.constraints:
                         self._check_refs(spec)
-                    g.add_decision(op.id, op.label, op.depends_on, op.value, provenance=op.provenance)
+                    if op.id in g.g:
+                        # Update existing canonical decision in place (Section 4: no duplicate decisions)
+                        nd = g.node(op.id)
+                        if op.value is not None and op.value != nd.value:
+                            nd.history.append(nd.value)
+                            nd.value = op.value
+                        if op.unit:
+                            nd.unit = op.unit
+                        if op.specs:
+                            nd.specs.update(op.specs)
+                        if op.provenance:
+                            nd.provenance = op.provenance
+                        for d in op.depends_on:
+                            if d in g.g and not g.g.has_edge(d, op.id):
+                                src = g.node(d)
+                                rel = infer_edge_relation(src)
+                                g.g.add_edge(d, op.id, relation=rel, rationale=f"{src.label} {rel.lower()} {nd.label}")
+                    else:
+                        g.add_decision(
+                            op.id,
+                            op.label,
+                            op.depends_on,
+                            op.value,
+                            provenance=op.provenance,
+                            unit=op.unit,
+                            specs=op.specs,
+                        )
                     for spec in op.constraints:
                         self._register(op.id, spec)
                     extra_verify.append(op.id)
                 elif isinstance(op, Revise):
                     prev_violated = [
                         d for d in nx.descendants(g.g, op.id)
-                        if g.status(d) == Status.VIOLATED
+                        if g.status(d) in (Status.VIOLATED, Status.UNCERTAIN)
                     ]
                     st_enum = Status(op.status) if op.status in Status._value2member_map_ else Status.ACTIVE
                     stale = g.revise(
@@ -179,6 +220,7 @@ class Tracker:
                         status=st_enum,
                         modality=op.modality,
                         event_type=op.event_type,
+                        provenance=op.provenance,
                     )
                     report.newly_stale += stale
                     for d in prev_violated:
@@ -190,7 +232,7 @@ class Tracker:
                     for d in list(g.g.nodes):
                         if g.node(d).type == NodeType.DECISION and g.status(d) != Status.RETRACTED:
                             if not g.g.has_edge(op.id, d) and not nx.has_path(g.g, d, op.id):
-                                g.g.add_edge(op.id, d)
+                                g.g.add_edge(op.id, d, relation="CONFLICTS_WITH")
                     stale = g.mark_conflicted(op.id, op.values, provenance=op.reason)
                     report.newly_stale += stale
                     report.conflicts.append({
@@ -202,12 +244,18 @@ class Tracker:
                     for d in nx.descendants(g.g, op.id):
                         if d not in extra_verify:
                             extra_verify.append(d)
+                elif isinstance(op, Clarify):
+                    report.clarifications.append({
+                        "slot": op.slot,
+                        "question": op.question,
+                        "reason": op.reason,
+                    })
                 elif isinstance(op, Retract):
                     report.newly_stale += g.retract(op.id)
                 elif isinstance(op, Confirm):
                     g.confirm(op.id)
             except (KeyError, ValueError) as e:  # bad model output must not crash the app
-                report.errors.append(f"{op.op} {op.id}: {e}")
+                report.errors.append(f"{op.op} {getattr(op, 'id', getattr(op, 'slot', ''))}: {e}")
         report.results = verify(g, self.constraints, extra_nodes=extra_verify)
         report.results = self._neural_verify(report.results, newly_stale=report.newly_stale)
         return report

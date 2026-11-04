@@ -1,4 +1,4 @@
-"""Light-theme dependency graph (vis.js) with typed nodes, balanced levels, dashed revision edges & conflict styling."""
+"""Light-theme dependency graph (vis.js) with typed nodes, balanced levels, typed edge relations & conflict styling."""
 from __future__ import annotations
 
 import json
@@ -10,14 +10,18 @@ from app.analysis import fmt_value, revision_pairs
 
 # Decision / general status -> (background, border)
 PALETTE = {
-    "active":     ("#e6f7ea", "#43a35a"),
-    "candidate":  ("#f3e8ff", "#8b5cf6"),
-    "question":   ("#fef9c3", "#ca8a04"),
-    "tentative":  ("#f1f5f9", "#64748b"),
-    "conflicted": ("#fee2e2", "#dc2626"),
-    "stale":      ("#fde8e8", "#e05252"),
-    "violated":   ("#fbd5d5", "#b71c1c"),
-    "retracted":  ("#eceff1", "#90a4ae"),
+    "active":             ("#e6f7ea", "#43a35a"),
+    "candidate":          ("#f3e8ff", "#8b5cf6"),
+    "question":           ("#fef9c3", "#ca8a04"),
+    "tentative":          ("#f1f5f9", "#64748b"),
+    "uncertain":          ("#fef3c7", "#d97706"),
+    "needs_revalidation": ("#fde8e8", "#e05252"),
+    "conflicted":         ("#fee2e2", "#dc2626"),
+    "stale":              ("#fde8e8", "#e05252"),
+    "violated":           ("#fbd5d5", "#b71c1c"),
+    "superseded":         ("#e2e8f0", "#64748b"),
+    "alternative":        ("#f3e8ff", "#8b5cf6"),
+    "retracted":          ("#eceff1", "#90a4ae"),
 }
 ASSUMPTION_ACTIVE = ("#e3f0ff", "#4f8fe8")
 
@@ -33,7 +37,7 @@ def _build(snapshot: list[dict]) -> tuple[list[dict], list[dict]]:
         st_val = n["status"]
         if st_val == "active":
             bg, bd = ASSUMPTION_ACTIVE
-            tag = ""
+            tag = "\n[Hard Max]" if n.get("modality") == "hard_constraint" else ""
         elif st_val == "candidate":
             bg, bd = PALETTE["candidate"]
             tag = "\n[Candidate Set]"
@@ -50,7 +54,6 @@ def _build(snapshot: list[dict]) -> tuple[list[dict], list[dict]]:
         hist = n.get("history") or []
         rev_note = f"\n(was: {fmt_value(hist[-1])})" if (hist and st_val == "active") else ""
         label = f"{n['id']}: {n['label'].replace('_', ' ').title()}\n= {fmt_value(n['value'])}{rev_note}{tag}"
-        # Stagger assumptions across 2 columns when > 4 assumptions so the graph stays compact & wide (OBS-06)
         lvl = (idx % 2) if len(assumptions) > 4 else 0
         nodes.append({
             "id": n["id"], "label": label, "shape": "box", "level": lvl,
@@ -59,14 +62,15 @@ def _build(snapshot: list[dict]) -> tuple[list[dict], list[dict]]:
             "font": {"color": "#1e293b", "size": 12, "face": "Inter, Segoe UI, sans-serif"},
             "borderWidth": 2 if st_val == "conflicted" else 1.5,
             "margin": 8, "shapeProperties": {"borderRadius": 6},
-            "title": f"{n['id']} · {n['type']} · {st_val} · {fmt_value(n['value'])}",
+            "title": f"{n['id']} · {n['type']} · {st_val} · modality={n.get('modality', 'committed')} · {fmt_value(n['value'])}",
         })
 
     base_dec_lvl = 2 if len(assumptions) > 4 else 1
     for n in decisions:
         st_val = n["status"]
         bg, bd = PALETTE.get(st_val, PALETTE["active"])
-        label = f"{n['id']}: {n['label']}\n[{st_val.title()}]"
+        val_note = f"\n({fmt_value(n['value'])})" if isinstance(n.get("value"), (int, float)) else ""
+        label = f"{n['id']}: {n['label']}{val_note}\n[{st_val.upper()}]"
         lvl = (base_dec_lvl + 1) if n["id"] in replaced_targets else base_dec_lvl
         nodes.append({
             "id": n["id"], "label": label, "shape": "box", "level": lvl,
@@ -76,13 +80,21 @@ def _build(snapshot: list[dict]) -> tuple[list[dict], list[dict]]:
             "borderWidth": 1.5, "margin": 8, "shapeProperties": {"borderRadius": 6},
             "title": f"{n['id']} · {n['type']} · {st_val} · {fmt_value(n['value'])}",
         })
+        edge_rels = n.get("edge_relations") or {}
         for dep in n.get("depends_on", []):
-            edges.append({"from": dep, "to": n["id"], "arrows": "to",
-                          "color": {"color": "#334155"}, "width": 1.5})
+            rel = edge_rels.get(dep, "CONSTRAINS")
+            edge_color = "#dc2626" if rel == "CONFLICTS_WITH" else ("#8b5cf6" if rel == "PREFERS" else "#334155")
+            edges.append({
+                "from": dep, "to": n["id"], "arrows": "to",
+                "label": rel.lower(),
+                "font": {"size": 9, "color": edge_color, "strokeWidth": 2, "strokeColor": "#fff"},
+                "color": {"color": edge_color}, "width": 1.8 if rel == "CONFLICTS_WITH" else 1.5,
+                "title": f"{dep} --[{rel}]--> {n['id']}",
+            })
 
     for old, new in pairs.items():
         edges.append({"from": old, "to": new, "arrows": "to", "dashes": True,
-                      "color": {"color": "#dc2626"}, "width": 1.5, "label": "revision",
+                      "color": {"color": "#dc2626"}, "width": 1.5, "label": "supersedes",
                       "font": {"size": 10, "color": "#dc2626", "strokeWidth": 3,
                                "strokeColor": "#fff"},
                       "smooth": {"type": "curvedCW", "roundness": 0.3}})
@@ -105,12 +117,12 @@ _HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"/>
  <button onclick="net.moveTo({{scale:net.getScale()*1.25,animation:true}})" title="Zoom in">+</button></div>
 <div id="g"></div></div>
 <div class="lg"><b>Legend:</b>
- <span><i style="background:#4f8fe8"></i>Assumption</span>
- <span><i style="background:#8b5cf6"></i>Candidate</span>
- <span><i style="background:#ca8a04"></i>Question</span>
- <span><i style="background:#dc2626"></i>Conflict/Stale</span>
- <span><i style="background:#43a35a"></i>Active Decision</span>
- <span>→ Depends on</span><span style="color:#dc2626">⇢ Revision</span></div>
+ <span><i style="background:#4f8fe8"></i>Constraint/Fact</span>
+ <span><i style="background:#8b5cf6"></i>Candidate/Preference</span>
+ <span><i style="background:#d97706"></i>Uncertain (Unknown Specs)</span>
+ <span><i style="background:#dc2626"></i>Violated/Conflict</span>
+ <span><i style="background:#43a35a"></i>Validated Decision</span>
+ <span>→ constrains / prefers / supports</span><span style="color:#dc2626">⇢ supersedes</span></div>
 <script>
 var nodes=new vis.DataSet({nodes}),edges=new vis.DataSet({edges}),changed={changed};
 var net=new vis.Network(document.getElementById('g'),{{nodes:nodes,edges:edges}},{{

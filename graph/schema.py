@@ -40,6 +40,7 @@ class AddAssumption(BaseModel):
     modality: str = "committed"
     event_type: str = "ADDITION"
     provenance: str = ""
+    unit: str = ""
 
 
 class AddDecision(BaseModel):
@@ -50,6 +51,8 @@ class AddDecision(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
     constraints: list[ConstraintSpec] = Field(default_factory=list)
     provenance: str = ""
+    unit: str = ""
+    specs: dict[str, Any] = Field(default_factory=dict)
 
 
 class Revise(BaseModel):
@@ -59,12 +62,20 @@ class Revise(BaseModel):
     status: str = "active"
     modality: str = "committed"
     event_type: str = "EXPLICIT_REVISION"
+    provenance: str = ""
 
 
 class Conflict(BaseModel):
     op: Literal["CONFLICT"]
     id: str
     values: list[Any]
+    reason: str = ""
+
+
+class Clarify(BaseModel):
+    op: Literal["CLARIFY"]
+    slot: str
+    question: str
     reason: str = ""
 
 
@@ -79,7 +90,7 @@ class Confirm(BaseModel):
 
 
 Op = Annotated[
-    Union[AddAssumption, AddDecision, Revise, Conflict, Retract, Confirm],
+    Union[AddAssumption, AddDecision, Revise, Conflict, Clarify, Retract, Confirm],
     Field(discriminator="op"),
 ]
 
