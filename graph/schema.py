@@ -1,4 +1,4 @@
-"""JSON schema for the operations the language model must output."""
+"""JSON schema for the operations the language model or extractor outputs."""
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, Field
@@ -36,6 +36,10 @@ class AddAssumption(BaseModel):
     id: str
     label: str
     value: Any = None
+    status: str = "active"
+    modality: str = "committed"
+    event_type: str = "ADDITION"
+    provenance: str = ""
 
 
 class AddDecision(BaseModel):
@@ -45,12 +49,23 @@ class AddDecision(BaseModel):
     value: Any = None
     depends_on: list[str] = Field(default_factory=list)
     constraints: list[ConstraintSpec] = Field(default_factory=list)
+    provenance: str = ""
 
 
 class Revise(BaseModel):
     op: Literal["REVISE"]
     id: str
     value: Any
+    status: str = "active"
+    modality: str = "committed"
+    event_type: str = "EXPLICIT_REVISION"
+
+
+class Conflict(BaseModel):
+    op: Literal["CONFLICT"]
+    id: str
+    values: list[Any]
+    reason: str = ""
 
 
 class Retract(BaseModel):
@@ -64,7 +79,7 @@ class Confirm(BaseModel):
 
 
 Op = Annotated[
-    Union[AddAssumption, AddDecision, Revise, Retract, Confirm],
+    Union[AddAssumption, AddDecision, Revise, Conflict, Retract, Confirm],
     Field(discriminator="op"),
 ]
 

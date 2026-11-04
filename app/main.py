@@ -19,14 +19,14 @@ st.set_page_config(
 
 import streamlit.components.v1 as components
 
-from app.analysis import belief_rows, detect_domain, fmt_value, impact, revision_pairs
+from app.analysis import answer_historical_query, belief_rows, detect_domain, fmt_value, impact, revision_pairs
 from app.ask_policy import Policy, decide, format_question
 from app.extractor import extract
 from app.graph_component import render_graph
 from app.ui_style import CSS
 from graph.constraints import Verdict
 from graph.neural_verifier import DEFAULT_CKPT
-from graph.schema import AddAssumption, AddDecision, Confirm, OpList, Retract, Revise, parse_ops
+from graph.schema import AddAssumption, AddDecision, Confirm, Conflict, OpList, Retract, Revise, parse_ops
 from graph.tracker import Tracker
 
 ROOT = Path(__file__).parent.parent
@@ -36,7 +36,16 @@ REPLAY_FILES = {
     "Trip Planning Scenario": ROOT / "replay" / "demo_replay.json",
 }
 EVAL_RESULTS_PATH = ROOT / "eval" / "results.json"
-STATUS_COLOR = {"active": "#43a35a", "stale": "#e05252", "violated": "#b71c1c", "retracted": "#90a4ae"}
+STATUS_COLOR = {
+    "active": "#43a35a",
+    "candidate": "#8b5cf6",
+    "question": "#ca8a04",
+    "tentative": "#64748b",
+    "conflicted": "#dc2626",
+    "stale": "#e05252",
+    "violated": "#b71c1c",
+    "retracted": "#90a4ae",
+}
 VIEWS = ["Chat", "Graph", "State", "Analysis", "Dataset", "Settings"]
 DATASET_INFO = {
     "MultiWOZ 2.4": "Task-oriented scenarios (hotel, restaurant, train). Drives the domain slots and example dialogues; not used to train the verifier.",
@@ -180,13 +189,21 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
 
     for op in ops.ops:
         if isinstance(op, AddAssumption):
-            conv["events"].append((tstamp, "add", f"Assumption {op.id}: {op.label} = {fmt_value(op.value)}"))
+            tag = f" [{op.status}]" if op.status != "active" else ""
+            conv["events"].append((tstamp, "add", f"Assumption {op.id}{tag}: {op.label} = {fmt_value(op.value)}"))
         elif isinstance(op, AddDecision):
             conv["events"].append((tstamp, "add", f"Decision {op.id}: {op.label}"))
         elif isinstance(op, Revise) and op.id in olds:
             conv["events"].append((tstamp, "rev", f"Revised {op.id} ({labels_before.get(op.id)}): "
                                    f"{fmt_value(olds[op.id])} → {fmt_value(op.value)}"))
             actions.append(f"Revise {op.id}: {labels_before.get(op.id)} {fmt_value(olds[op.id])} → {fmt_value(op.value)}.")
+        elif isinstance(op, Conflict):
+            lbl = labels_before.get(op.id, op.id)
+            conv["events"].append((tstamp, "stale", f"Conflict on {op.id} ({lbl}): {fmt_value(op.values)}"))
+            actions.append(f"Flagged unresolved conflict on {op.id} ({lbl}): {fmt_value(op.values)}.")
+            banners.append({"kind": "bad", "text":
+                            f"Unresolved Hard Conflict on {lbl} ({op.id}): {op.reason}. "
+                            "Both claims are retained; please clarify which one to keep."})
         elif isinstance(op, Retract):
             conv["events"].append((tstamp, "ret", f"Retracted {op.id}"))
             actions.append(f"Retract {op.id}.")
@@ -197,11 +214,24 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
             conv["events"].append((tstamp, "stale", f"{nid} ({graph.node(nid).label}) became {graph.status(nid).value}"))
 
     if adds:
-        texts.append("Got it — noted " + ", ".join(f"{a.label} = {fmt_value(a.value)}" for a in adds) + ".")
+        committed_adds = [a for a in adds if a.status == "active"]
+        cand_adds = [a for a in adds if a.status == "candidate"]
+        quest_adds = [a for a in adds if a.status == "question"]
+        if committed_adds:
+            texts.append("Got it — noted " + ", ".join(f"{a.label} = {fmt_value(a.value)}" for a in committed_adds) + ".")
+        if cand_adds:
+            texts.append("Recorded candidate options (none selected yet): " +
+                         ", ".join(f"{a.label} ∈ [{fmt_value(a.value)}]" for a in cand_adds) + ".")
+        if quest_adds:
+            texts.append("Noted open question (not committed as a hard requirement): " +
+                         ", ".join(f"{a.label}: {fmt_value(a.value)}" for a in quest_adds) + ".")
     for op in revised:
         lbl = labels_before.get(op.id, op.id)
-        banners.append({"kind": "warn", "text":
-                        f"Change detected: your {lbl} has been updated from {fmt_value(olds[op.id])} → {fmt_value(op.value)}."})
+        if op.status == "candidate":
+            texts.append(f"Updated candidate options for {lbl}: {fmt_value(op.value)} (neither selected yet).")
+        else:
+            banners.append({"kind": "warn", "text":
+                            f"Change detected: your {lbl} has been updated from {fmt_value(olds[op.id])} → {fmt_value(op.value)}."})
     stale_old = [n for n in report.newly_stale if n in graph.g and graph.node(n).type.value == "decision"
                  and graph.status(n).value in ("stale", "violated")]
     if revised and stale_old:
@@ -238,8 +268,11 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
                and not (policy == Policy.ASK_BEFORE and graph.node(n).label.lower().startswith("search"))]
     question = format_question(policy if ask_ids else Policy.SILENT, ask_ids, graph)
     if not ops.ops:
-        texts.append("I didn't detect any assumption or decision in that. Tell me constraints "
-                     "(budget, location, dates, requirements) or choices and I'll track them.")
+        hist_ans = answer_historical_query(user_text, graph)
+        if hist_ans:
+            texts.append(hist_ans)
+        if not texts:
+            texts.append("Keeping your current state unchanged — no committed requirement was modified.")
     elif not (texts or banners or chips):
         texts.append("Recorded: " + ", ".join(f"{op.op} {op.id}" for op in ops.ops) + ".")
 
@@ -284,16 +317,23 @@ def impact_panel() -> None:
     conv = C()
     snap = conv["tracker"].graph.snapshot()
     imp = impact(snap, conv["tracker"].graph)
-    if not imp["stale"]:
-        st.markdown(H("<div class='imp green'><b class='g'>No stale decisions</b><br>"
+    if imp.get("conflicts"):
+        c_items = "".join(
+            f"<li>{c['id']} ({esc(c['label'])}): mutually exclusive values <b>{esc(c['value'])}</b></li>"
+            for c in imp["conflicts"]
+        )
+        st.markdown(H(f"<div class='imp red'><b class='r'>⛔ Unresolved Hard Conflicts ({len(imp['conflicts'])})</b>"
+                      f"<ul>{c_items}</ul></div>"), unsafe_allow_html=True)
+    if not imp["stale"] and not imp.get("conflicts"):
+        st.markdown(H("<div class='imp green'><b class='g'>No stale decisions or conflicts</b><br>"
                       "All tracked decisions are consistent with current assumptions.</div>"),
                     unsafe_allow_html=True)
-    else:
+    elif imp["stale"]:
         items = "".join(
             f"<li>{s['id']}: {esc(s['label'])} — depends on {esc(', '.join(s['drivers']))}"
             f"{' → replaced by ' + s['replacement'] if s['replacement'] else ' (needs attention)'}</li>"
             for s in imp["stale"])
-        st.markdown(H(f"<div class='imp red'><b class='r'>🔴 Stale Decisions ({len(imp['stale'])})</b>"
+        st.markdown(H(f"<div class='imp red'><b class='r'>🔴 Stale / Invalidated Decisions ({len(imp['stale'])})</b>"
                       f"<ul>{items}</ul></div>"), unsafe_allow_html=True)
     if conv["actions"]:
         items = "".join(f"<li>{esc(a)}</li>" for a in conv["actions"])
@@ -363,11 +403,11 @@ def live_status() -> None:
     a = sum(1 for n in live if n["type"] == "assumption")
     d = sum(1 for n in live if n["type"] == "decision")
     deps = sum(len(n["depends_on"]) for n in live)
-    bad = any(n["status"] == "violated" for n in live)
+    bad = any(n["status"] in ("violated", "conflicted") for n in live)
     imp = impact(snap, conv["tracker"].graph)
     ns = len(imp["stale"])
     tail = "" if not ns else (" (Resolved)" if imp["resolved"] == ns else " (Open)")
-    cons = ("<span style='color:#b91c1c'>✖ Inconsistent</span>" if bad
+    cons = ("<span style='color:#b91c1c'>✖ Conflict</span>" if bad
             else "<span style='color:#16a34a'>✔ Consistent</span>")
     tiles = [("Assumptions", a), ("Decisions", d), ("Dependencies", deps), ("Consistency", cons),
              ("Stale Decisions", f"{ns}{tail}")]

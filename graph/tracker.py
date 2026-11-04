@@ -3,9 +3,9 @@ from dataclasses import dataclass, field
 import networkx as nx
 
 from graph.constraints import AllowedValues, BudgetTotal, Exclusive, MinValue, Result, Verdict, verify
-from graph.engine import DependencyGraph, Status
+from graph.engine import DependencyGraph, NodeType, Status
 from graph.schema import (AddAssumption, AddDecision, AllowedValuesSpec, BudgetTotalSpec,
-                          Confirm, ExclusiveSpec, MinValueSpec, OpList, Retract, Revise)
+                          Confirm, Conflict, ExclusiveSpec, MinValueSpec, OpList, Retract, Revise)
 
 
 @dataclass
@@ -13,6 +13,7 @@ class Report:
     newly_stale: list[str] = field(default_factory=list)
     results: list[Result] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    conflicts: list[dict] = field(default_factory=list)
 
 
 class Tracker:
@@ -45,7 +46,6 @@ class Tracker:
     def _neural_verify(self, results: list[Result], newly_stale: list[str] = ()) -> list[Result]:
         """Layer B: Run fine-tuned DeBERTa-v3 cross-encoder on UNCLEAR decisions."""
         stale_set = set(newly_stale)
-        # First check if any stale decision explicitly embeds a superseded assumption value
         pre_checked: list[Result] = []
         for r in results:
             if r.verdict != Verdict.UNCLEAR:
@@ -56,14 +56,21 @@ class Tracker:
             conflict_reason = None
             for a in nx.ancestors(self.graph.g, r.node_id):
                 na = self.graph.node(a)
+                if na.status == Status.CONFLICTED:
+                    conflict_reason = f"blocked by unresolved conflict on {a} ({na.label}: {na.value})"
+                    break
                 if na.history and str(na.value).lower() not in dec_text:
                     for old_v in reversed(na.history):
-                        old_s = str(old_v).strip().lower()
-                        if len(old_s) >= 2 and old_s in dec_text:
-                            conflict_reason = (
-                                f"{nd.label} was chosen under {na.label}={old_v}, "
-                                f"which was revised to {na.value}"
-                            )
+                        candidates = old_v if isinstance(old_v, list) else [old_v]
+                        for item in candidates:
+                            old_s = str(item).strip().lower()
+                            if len(old_s) >= 2 and old_s in dec_text and str(na.value).lower() not in dec_text:
+                                conflict_reason = (
+                                    f"{nd.label} was chosen under {na.label}={old_v}, "
+                                    f"which was revised to {na.value}"
+                                )
+                                break
+                        if conflict_reason:
                             break
                 if conflict_reason:
                     break
@@ -87,12 +94,14 @@ class Tracker:
                 updated.append(r)
                 continue
             ancestors = nx.ancestors(self.graph.g, r.node_id)
-            if any(self.graph.status(a) in (Status.RETRACTED, Status.VIOLATED) for a in ancestors):
+            if any(self.graph.status(a) in (Status.RETRACTED, Status.VIOLATED, Status.CONFLICTED) for a in ancestors):
                 updated.append(r)
                 continue
             prem_texts = []
             for a in sorted(ancestors):
                 na = self.graph.node(a)
+                if na.status in (Status.QUESTION, Status.TENTATIVE):
+                    continue
                 v_str = str(na.value)
                 prem_texts.append(
                     f"driver: {v_str}" if len(v_str.split()) > 2 else f"driver: {na.label} is {v_str}"
@@ -103,7 +112,6 @@ class Tracker:
                     prem_texts[0],
                 ]
             nd = self.graph.node(r.node_id)
-            # Keep older 'Search ...' decisions as STALE when a newer Search decision supersedes them
             if nd.label.lower().startswith("search ") and any(
                 other != r.node_id
                 and self.graph.node(other).label.lower().startswith("search ")
@@ -142,26 +150,56 @@ class Tracker:
         for op in ops.ops:
             try:
                 if isinstance(op, AddAssumption):
-                    g.add_assumption(op.id, op.label, op.value)
+                    st_enum = Status(op.status) if op.status in Status._value2member_map_ else Status.ACTIVE
+                    g.add_assumption(
+                        op.id,
+                        op.label,
+                        op.value,
+                        status=st_enum,
+                        modality=op.modality,
+                        event_type=op.event_type,
+                        provenance=op.provenance,
+                    )
                 elif isinstance(op, AddDecision):
                     for spec in op.constraints:
                         self._check_refs(spec)
-                    g.add_decision(op.id, op.label, op.depends_on, op.value)
+                    g.add_decision(op.id, op.label, op.depends_on, op.value, provenance=op.provenance)
                     for spec in op.constraints:
                         self._register(op.id, spec)
                     extra_verify.append(op.id)
                 elif isinstance(op, Revise):
-                    # Also re-check any downstream node that was previously VIOLATED
-                    # (e.g., increasing budget may resolve a prior budget violation)
                     prev_violated = [
                         d for d in nx.descendants(g.g, op.id)
                         if g.status(d) == Status.VIOLATED
                     ]
-                    stale = g.revise(op.id, op.value)
+                    st_enum = Status(op.status) if op.status in Status._value2member_map_ else Status.ACTIVE
+                    stale = g.revise(
+                        op.id,
+                        op.value,
+                        status=st_enum,
+                        modality=op.modality,
+                        event_type=op.event_type,
+                    )
                     report.newly_stale += stale
                     for d in prev_violated:
                         if d not in report.newly_stale:
                             report.newly_stale.append(d)
+                        if d not in extra_verify:
+                            extra_verify.append(d)
+                elif isinstance(op, Conflict):
+                    for d in list(g.g.nodes):
+                        if g.node(d).type == NodeType.DECISION and g.status(d) != Status.RETRACTED:
+                            if not g.g.has_edge(op.id, d) and not nx.has_path(g.g, d, op.id):
+                                g.g.add_edge(op.id, d)
+                    stale = g.mark_conflicted(op.id, op.values, provenance=op.reason)
+                    report.newly_stale += stale
+                    report.conflicts.append({
+                        "id": op.id,
+                        "label": g.node(op.id).label,
+                        "values": op.values,
+                        "reason": op.reason or f"Mutually exclusive claims on {g.node(op.id).label}: {op.values}",
+                    })
+                    for d in nx.descendants(g.g, op.id):
                         if d not in extra_verify:
                             extra_verify.append(d)
                 elif isinstance(op, Retract):

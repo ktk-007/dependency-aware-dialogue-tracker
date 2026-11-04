@@ -44,6 +44,8 @@ class BudgetTotal:
 
     def check(self, g: DependencyGraph) -> list[Result]:
         members = [c for c in self.cost_ids if c in g.g]
+        if g.status(self.budget_id) == Status.CONFLICTED:
+            return [Result(c, Verdict.VIOLATED, f"{self.budget_id} has an unresolved conflict") for c in members]
         budget = g.value(self.budget_id)
         if not _is_num(budget):
             return [Result(c, Verdict.UNCLEAR, f"{self.budget_id} has no numeric value")
@@ -80,9 +82,15 @@ class AllowedValues:
         return {self.source_id}
 
     def check(self, g: DependencyGraph) -> list[Result]:
+        if g.status(self.source_id) == Status.CONFLICTED:
+            return [Result(self.node_id, Verdict.VIOLATED, f"{self.source_id} has an unresolved conflict: {g.value(self.source_id)}")]
         v = g.value(self.source_id)
         if v is None:
             return [Result(self.node_id, Verdict.UNCLEAR, f"{self.source_id} has no value")]
+        if isinstance(v, (list, tuple, set)):
+            if any(item in self.allowed for item in v):
+                return [Result(self.node_id, Verdict.VALID, f"{self.source_id} candidates {list(v)} match allowed {sorted(self.allowed)}")]
+            return [Result(self.node_id, Verdict.VIOLATED, f"{self.source_id} = {list(v)} is not allowed")]
         if v in self.allowed:
             return [Result(self.node_id, Verdict.VALID, f"{self.source_id} = {v} is allowed")]
         return [Result(self.node_id, Verdict.VIOLATED, f"{self.source_id} = {v} is not allowed")]
@@ -105,6 +113,8 @@ class MinValue:
     def check(self, g: DependencyGraph) -> list[Result]:
         if self.node_id not in g.g:
             return []
+        if g.status(self.source_id) == Status.CONFLICTED:
+            return [Result(self.node_id, Verdict.VIOLATED, f"{self.source_id} has an unresolved conflict")]
         req = g.value(self.source_id)
         val = g.value(self.node_id)
         if not _is_num(req) or not _is_num(val):
@@ -137,11 +147,15 @@ class Exclusive:
 def _decide(g: DependencyGraph, constraints: list, nid: str, found: list[Result]) -> Result:
     stale = g.status(nid) == Status.STALE
 
+    ancestors = nx.ancestors(g.g, nid)
+    conflicted = sorted(a for a in ancestors if g.status(a) == Status.CONFLICTED)
+    if conflicted:
+        return Result(nid, Verdict.VIOLATED, f"blocked by unresolved conflict on {conflicted}")
+
     violated = [r for r in found if r.verdict == Verdict.VIOLATED]
     if violated:
         return Result(nid, Verdict.VIOLATED, "; ".join(r.reason for r in violated))
 
-    ancestors = nx.ancestors(g.g, nid)
     blocked = sorted(a for a in ancestors
                      if g.status(a) in (Status.RETRACTED, Status.VIOLATED))
     if blocked:
@@ -156,7 +170,10 @@ def _decide(g: DependencyGraph, constraints: list, nid: str, found: list[Result]
 
     if stale:
         covered = set().union(*(c.covers for c in constraints if nid in c.nodes))
-        needed = {a for a in ancestors if g.node(a).type == NodeType.ASSUMPTION}
+        needed = {
+            a for a in ancestors
+            if g.node(a).type == NodeType.ASSUMPTION and g.status(a) not in (Status.QUESTION, Status.TENTATIVE)
+        }
         missing = sorted(needed - covered)
         if missing:
             return Result(nid, Verdict.UNCLEAR, f"no check covers {missing}")

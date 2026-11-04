@@ -9,7 +9,7 @@
       "dadc_score": 0.0,
       "revision_fp_rate": 0.0,
       "state_accuracy": 1.0,
-      "avg_latency_ms": 0.06,
+      "avg_latency_ms": 0.11,
       "n_dialogues": 6,
       "n_turns": 31
     },
@@ -22,7 +22,7 @@
       "dadc_score": 0.0,
       "revision_fp_rate": 0.0,
       "state_accuracy": 1.0,
-      "avg_latency_ms": 257.2,
+      "avg_latency_ms": 533.0,
       "n_dialogues": 6,
       "n_turns": 31
     },
@@ -35,7 +35,7 @@
       "dadc_score": 0.0,
       "revision_fp_rate": 0.75,
       "state_accuracy": 1.0,
-      "avg_latency_ms": 11.9,
+      "avg_latency_ms": 14.83,
       "n_dialogues": 6,
       "n_turns": 31
     },
@@ -48,20 +48,20 @@
       "dadc_score": 0.953,
       "revision_fp_rate": 0.0,
       "state_accuracy": 1.0,
-      "avg_latency_ms": 0.04,
+      "avg_latency_ms": 0.07,
       "n_dialogues": 6,
       "n_turns": 31
     },
     {
       "system": "B4: Neural-Only Graph",
-      "stale_precision": 0.739,
-      "stale_recall": 0.895,
-      "stale_f1": 0.81,
+      "stale_precision": 0.727,
+      "stale_recall": 0.842,
+      "stale_f1": 0.78,
       "decision_validity_acc": 0.488,
       "dadc_score": 0.488,
       "revision_fp_rate": 0.0,
       "state_accuracy": 1.0,
-      "avg_latency_ms": 14.01,
+      "avg_latency_ms": 16.57,
       "n_dialogues": 6,
       "n_turns": 31
     },
@@ -74,7 +74,7 @@
       "dadc_score": 1.0,
       "revision_fp_rate": 0.0,
       "state_accuracy": 1.0,
-      "avg_latency_ms": 1.02,
+      "avg_latency_ms": 2.09,
       "n_dialogues": 6,
       "n_turns": 31
     }
