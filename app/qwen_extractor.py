@@ -160,3 +160,79 @@ def chat_reply(history: list[dict], message: str, notes: str) -> str:
               + (f"[System notes: {notes}]\n" if notes else "") + "Assistant:")
     return lm.generate(CHAT_SYSTEM, [prompt])[0].strip()
 
+
+GROUNDED_CHAT_SYSTEM = (
+    "You are DARC, an intelligent, helpful, domain-adaptive conversational assistant backed by a dependency-aware belief tracker.\n"
+    "Follow these strict rules in every response:\n"
+    "1. Respond directly and naturally to the user's latest message in the active domain (e.g., travel/trip planning, laptop shopping, dining, photography/event planning, or general Q&A).\n"
+    "2. NEVER mention laptops, RAM, VRAM, GPUs, laptop brands (Dell/HP/Lenovo/ASUS), or college majors unless the active domain is explicitly 'laptop'.\n"
+    "3. Ground all numbers, constraints, and status claims strictly in the provided [Grounded State & Reasoning Context]:\n"
+    "   - If a [Budget Breakdown] is provided, explicitly state the total budget, each itemized expense amount, the total allocated amount, and the exact remaining budget (or exact over-budget amount).\n"
+    "   - Do NOT invent currency symbols (₹, $, £, €) or 'per person' scope when Currency unit is 'none'.\n"
+    "   - If a candidate has UNKNOWN or FAIL checks, never claim it meets all requirements.\n"
+    "   - Never treat retracted/withdrawn or disputed items as active requirements.\n"
+    "4. Keep your response concise (2-4 sentences), helpful, and include at most ONE natural follow-up question in the active domain. Never output internal node IDs like A1 or D1."
+)
+
+
+def generate_grounded_response(
+    context_package: dict,
+    history: list[dict] | None = None,
+) -> dict:
+    """Invoke Qwen2.5-1.5B-Instruct on the actual user-facing response path with DARC's grounded state context."""
+    try:
+        lm = get_lm()
+        turns: list[str] = []
+        active_domain = context_package.get("active_domain", "general")
+        for m in (history or [])[-4:]:
+            who = "User" if m.get("role") == "user" else "Assistant"
+            txt = (m.get("content") or m.get("text") or "").strip()
+            if not txt:
+                continue
+            # Filter out prior laptop turns if the user switched to a non-laptop domain
+            if active_domain != "laptop" and re.search(r"\b(laptop|ram|vram|gpu|dell|lenovo|asus|college\s+major)\b", txt, re.I):
+                continue
+            turns.append(f"{who}: {txt}")
+
+        ctx_lines = [
+            "[Grounded State & Reasoning Context]",
+            f"- Active Domain: {active_domain}",
+            f"- Conversational Objective: {context_package.get('conversational_objective', 'ANSWER')}",
+        ]
+        if context_package.get("confirmed_facts"):
+            ctx_lines.append(f"- Confirmed Facts & Constraints: {context_package['confirmed_facts']}")
+        if context_package.get("preferences"):
+            ctx_lines.append(f"- Preferences & Candidates: {context_package['preferences']}")
+        if context_package.get("withdrawn_or_disputed"):
+            ctx_lines.append(f"- Withdrawn / Disputed (not active): {context_package['withdrawn_or_disputed']}")
+        if context_package.get("budget_breakdown_summary"):
+            ctx_lines.append(f"- [Budget Breakdown]: {context_package['budget_breakdown_summary']}")
+        if context_package.get("decision_evaluations"):
+            ctx_lines.append(f"- Decision / Candidate Checks: {context_package['decision_evaluations']}")
+        if context_package.get("required_grounding_notes"):
+            ctx_lines.append(f"- Required Grounding Notes: {context_package['required_grounding_notes']}")
+
+        history_block = ("\n".join(turns) + "\n") if turns else ""
+        prompt = (
+            f"{history_block}"
+            f"{chr(10).join(ctx_lines)}\n"
+            f"User: {context_package.get('user_text', '')}\n"
+            "Assistant:"
+        )
+        raw_out = lm.generate(GROUNDED_CHAT_SYSTEM, [prompt])[0].strip()
+        return {
+            "lm_invoked": True,
+            "model": "Qwen/Qwen2.5-1.5B-Instruct",
+            "prompt": prompt,
+            "raw_output": raw_out,
+        }
+    except Exception as exc:
+        return {
+            "lm_invoked": False,
+            "model": "Qwen/Qwen2.5-1.5B-Instruct",
+            "prompt": "",
+            "raw_output": "",
+            "error": str(exc),
+        }
+
+

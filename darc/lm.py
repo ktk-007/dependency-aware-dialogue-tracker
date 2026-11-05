@@ -14,13 +14,21 @@ class QwenLM:
 
         self.torch = torch
         self.max_new_tokens = max_new_tokens
-        self.tok = AutoTokenizer.from_pretrained(model_name, padding_side="left")
+        try:
+            self.tok = AutoTokenizer.from_pretrained(model_name, padding_side="left", local_files_only=True)
+        except Exception:
+            self.tok = AutoTokenizer.from_pretrained(model_name, padding_side="left")
         kwargs = {"dtype": torch.float16}
         if quant == "4bit":
             from transformers import BitsAndBytesConfig
             kwargs = {"quantization_config": BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16, bnb_4bit_quant_type="nf4")}
-        self.model = AutoModelForCausalLM.from_pretrained(model_name, device_map="cuda", **kwargs).eval()
+        try:
+            self.model = AutoModelForCausalLM.from_pretrained(
+                model_name, device_map="cuda", local_files_only=True, **kwargs
+            ).eval()
+        except Exception:
+            self.model = AutoModelForCausalLM.from_pretrained(model_name, device_map="cuda", **kwargs).eval()
         self.calls = 0
 
     def _chat(self, system: str, user: str) -> str:

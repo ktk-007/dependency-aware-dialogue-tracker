@@ -259,6 +259,14 @@ class Tracker:
                     })
                 elif isinstance(op, Retract):
                     report.newly_stale += g.retract(op.id)
+                    for c in self.constraints:
+                        if op.id in c.nodes:
+                            for sib in c.nodes:
+                                if sib != op.id and sib in g.g and g.status(sib) != Status.RETRACTED:
+                                    if sib not in extra_verify:
+                                        extra_verify.append(sib)
+                                    if sib not in report.newly_stale:
+                                        report.newly_stale.append(sib)
                 elif isinstance(op, Confirm):
                     g.confirm(op.id)
                 elif isinstance(op, Dispute):

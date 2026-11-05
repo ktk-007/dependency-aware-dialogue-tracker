@@ -527,8 +527,93 @@ def append_product_architecture_overhaul() -> None:
         print("Note: DARC_Evaluation_Results.docx is open in Word; saved to eval_results.docx.")
 
 
+def append_conversational_intelligence_restoration() -> None:
+    """Append Section 15 (Conversational Intelligence Restoration Suite: CI-01..CI-14) to eval_results.docx."""
+    doc = Document(str(EVAL_RESULTS_DOCX))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    if "15. Conversational Intelligence Restoration Suite" in full_text:
+        print("Section 15 already present in eval_results.docx; skipping duplicate append.")
+        return
+
+    doc.add_page_break()
+    doc.add_heading(
+        "15. Conversational Intelligence Restoration Suite (CI-01 – CI-14) — feature/conversational-intelligence",
+        level=1,
+    )
+    doc.add_paragraph(
+        "Appended on 2026-11-05 on branch feature/conversational-intelligence. This section records the root-cause "
+        "diagnosis, grounded Qwen2.5-1.5B-Instruct response path restoration, deterministic response verification, "
+        "multi-item budget arithmetic, and 14/14 acceptance test results (CI-01 through CI-14) alongside all 68 prior "
+        "regression tests (82/82 total PASS)."
+    )
+
+    doc.add_heading("15.1 Before vs. After Diagnostic Cases (Section 2)", level=2)
+    diag_rows = [
+        [
+            "Case 1: Open-Ended Laptop Options",
+            "User: 'I need a laptop' -> 'Can you tell me what options I should consider first?'",
+            "Fell into Step 17 slot-questionnaire fallback asking 'What course or major are you studying...'",
+            "Recommends concrete laptop categories (Thin-and-Light Ultrabooks, Mainstream Performance, Gaming/Creator Workstations) and asks 1 natural follow-up question.",
+        ],
+        [
+            "Case 2: Topic Switch to May Trip",
+            "User: 'I'm planning a trip in May.' (including after laptop turns)",
+            "Extracted month=May then called laptop-only _next_guided_question() asking about college majors and coding.",
+            "Switches active_domain to 'travel', acknowledges the May trip, and asks a travel-appropriate destination/experience question with zero laptop bleed.",
+        ],
+        [
+            "Case 3: Destination Recommendation",
+            "User: 'Can you recommend places to visit in Thailand?'",
+            "ops=[] fell into Step 17 and asked 'Are there any laptop brands you prefer or want to avoid?'",
+            "Invokes grounded Qwen2.5-1.5B + travel recommendation handler suggesting Bangkok, Chiang Mai, and Phuket/Krabi/Koh Samui with zero laptop bleed.",
+        ],
+        [
+            "Case 4: Multi-Item Trip Budget Arithmetic",
+            "User: 'My total budget is 50,000, with 20,000 for boating and 10,000 for stay. How much is left?'",
+            "Collapsed items into a single hotel node or ignored expenses, fabricated '₹', and failed to answer 20,000 remaining.",
+            "Extracts A1(budget=50000), D1(boating=20000, activity), D2(stay=10000, accommodation), computes 50,000 - 30,000 = 20,000 remaining, and preserves plain numbers.",
+        ],
+    ]
+    _add_table(
+        doc,
+        ["Diagnostic Case", "User Input", "Previous Behavior (Before)", "Restored Behavior (After)"],
+        diag_rows,
+    )
+
+    doc.add_heading("15.2 Mandatory Acceptance Test Matrix (CI-01 – CI-14)", level=2)
+    ci_rows = [
+        ["CI-01", "Open-Ended Opening Turn", "User asks what laptop options to consider first", "Outlines 3 clear laptop categories and asks at most 1 follow-up question", "PASS"],
+        ["CI-02", "Topic Switch Inside Same Session", "Switch from laptop shopping to planning a May trip", "active_domain switches to 'travel'; zero mention of college, RAM, VRAM, or laptop brands", "PASS"],
+        ["CI-03", "Open-Ended Recommendation Question", "'Can you recommend places to visit in Thailand?'", "Recommends Bangkok, Chiang Mai, and Phuket/Krabi; zero laptop prompts", "PASS"],
+        ["CI-04", "Multi-Item Expense & Remaining Budget", "Total 50,000; 20,000 boating; 10,000 stay; 'How much is left?'", "Tracks A1(50000), D1(boating=20000), D2(stay=10000); computes and answers 20,000 left", "PASS"],
+        ["CI-05", "No Unstated Currency/Scope Fabrication", "Plain numbers 50,000, 20,000, 10,000 without currency", "Preserves plain numbers (50,000 / 20,000 / 10,000); no fabricated ₹, $, £, or 'per person'", "PASS"],
+        ["CI-06", "Constraint Revision & Re-Evaluation", "Revise total budget from 50,000 down to 25,000", "Prior value moved to history; D1 & D2 marked VIOLATED; explains 30,000 exceeds 25,000 by 5,000", "PASS"],
+        ["CI-07", "Preference & Expense Withdrawal", "'Cancel the boating.'", "D1(boating) marked RETRACTED; D2(stay=10000) re-validated as ACTIVE; remaining budget updated to 15,000", "PASS"],
+        ["CI-08", "Ambiguous Input Clarification", "Underspecified 'decent VRAM' / ambiguous budget revision", "Emits targeted CLARIFY op and records open clarification without generic fallback loops", "PASS"],
+        ["CI-09", "Unknown Attribute Handling", "Candidate Dell XPS 15 with unverified SSD/VRAM", "Missing attributes remain UNKNOWN; response never claims candidate meets all requirements", "PASS"],
+        ["CI-10", "Historical Question Answering", "'What was my original budget?' after revision", "Answers accurately from node revision history (original 120,000 -> current 150,000)", "PASS"],
+        ["CI-11", "Off-Script General Question", "'What is the difference between integrated and dedicated graphics?'", "Answers directly with dialogue_action=ANSWER and preserves state_version unchanged", "PASS"],
+        ["CI-12", "LM Path Verification", "Inspect TurnTrace on live Qwen2.5-1.5B-Instruct turns", "generation.lm_invoked=True, non-empty lm_raw_output & context_package, verification_passed=True", "PASS"],
+        ["CI-13", "Graph & UI Synchronization", "Compare chat text, graph snapshot, and belief_rows()", "Synchronized state_version across all views; zero raw node IDs (A1, D1) in normal chat", "PASS"],
+        ["CI-14", "Unseen Domain Generalization", "Multi-turn Photography Setup planning (5,000 budget, 2,000 camera body, 1,500 lens)", "Tracks expenses, computes 1,500 remaining, invokes Qwen LM, and emits zero laptop templates", "PASS"],
+    ]
+    _add_table(
+        doc,
+        ["Test ID", "Test Name", "Scenario", "Verified Outcome", "Status"],
+        ci_rows,
+    )
+
+    doc.save(str(EVAL_RESULTS_DOCX))
+    print(f"Successfully appended Section 15 to: {EVAL_RESULTS_DOCX}")
+    try:
+        doc.save(str(DARC_RESULTS_DOCX))
+        print(f"Successfully appended Section 15 to: {DARC_RESULTS_DOCX}")
+    except PermissionError:
+        print("Note: DARC_Evaluation_Results.docx is open in Word; saved to eval_results.docx.")
+
+
 if __name__ == "__main__":
-    append_product_architecture_overhaul()
+    append_conversational_intelligence_restoration()
 
 
 

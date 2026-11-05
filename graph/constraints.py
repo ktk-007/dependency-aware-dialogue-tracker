@@ -173,7 +173,37 @@ def evaluate_decision_checks(g: DependencyGraph, nid: str) -> dict[str, dict[str
         if slot in ("budget", "max_budget"):
             c_price = specs.get("price", nd.value if _is_num(nd.value) else None)
             if _is_num(c_price) and _is_num(pval):
-                if float(c_price) <= float(pval):
+                if specs.get("expense_item"):
+                    sibling_expenses = [
+                        d for d in g.g.successors(pred)
+                        if g.node(d).type == NodeType.DECISION
+                        and g.status(d) != Status.RETRACTED
+                        and g.node(d).specs.get("expense_item")
+                        and _is_num(g.value(d))
+                    ]
+                    total_alloc = sum(float(g.value(d)) for d in sibling_expenses) if sibling_expenses else float(c_price)
+                    num_total = int(total_alloc) if float(total_alloc).is_integer() else total_alloc
+                    if total_alloc <= float(pval):
+                        rem = float(pval) - total_alloc
+                        num_rem = int(rem) if float(rem).is_integer() else rem
+                        checks["budget"] = {
+                            "status": "PASS",
+                            "detail": (
+                                f"Expense {c_price:,} fits within budget {pval:,} "
+                                f"(total allocated {num_total:,} <= {pval:,}, remaining {num_rem:,})"
+                            ),
+                        }
+                    else:
+                        over = total_alloc - float(pval)
+                        num_over = int(over) if float(over).is_integer() else over
+                        checks["budget"] = {
+                            "status": "FAIL",
+                            "detail": (
+                                f"Total allocated {num_total:,} exceeds active budget {pval:,} by {num_over:,} "
+                                f"(item {nd.label}={c_price:,})"
+                            ),
+                        }
+                elif float(c_price) <= float(pval):
                     checks["budget"] = {
                         "status": "PASS",
                         "detail": f"Price {c_price:,} <= budget {pval:,} ({specs.get('evidence_source', 'user-provided')})",
@@ -357,3 +387,70 @@ def verify(g: DependencyGraph, constraints: list,
         elif r.verdict == Verdict.UNCLEAR and g.node(r.node_id).specs.get("unverified_specs"):
             g.mark_uncertain(r.node_id)
     return results
+
+
+def compute_budget_breakdown(g: DependencyGraph) -> dict[str, Any] | None:
+    """Deterministically compute itemized expense allocations and remaining budget from the active graph."""
+    budget_node = None
+    for nid in g.g.nodes:
+        nd = g.node(nid)
+        if (
+            nd.type == NodeType.ASSUMPTION
+            and nd.status not in (Status.RETRACTED, Status.DISPUTED)
+            and nd.label.strip().lower() in ("budget", "max_budget", "total_budget")
+            and _is_num(nd.value)
+        ):
+            budget_node = nd
+            break
+    if budget_node is None:
+        return None
+
+    expense_items: list[dict[str, Any]] = []
+    for nid in g.g.nodes:
+        nd = g.node(nid)
+        if nd.type != NodeType.DECISION or nd.status == Status.RETRACTED:
+            continue
+        if not _is_num(nd.value):
+            continue
+        is_expense = bool(nd.specs.get("expense_item")) or (
+            budget_node.id in g.depends_on(nid)
+            and not nd.specs.get("brand")
+            and not nd.specs.get("ram_gb")
+            and not nd.label.lower().startswith("search ")
+            and "laptop" not in nd.label.lower()
+        )
+        if is_expense:
+            amt = int(nd.value) if float(nd.value).is_integer() else float(nd.value)
+            expense_items.append({
+                "id": nid,
+                "label": nd.label,
+                "amount": amt,
+                "category": nd.specs.get("category", "expense"),
+                "status": nd.status.value,
+                "unit": nd.unit or budget_node.unit or "",
+            })
+
+    if not expense_items:
+        return None
+
+    total_b = int(budget_node.value) if float(budget_node.value).is_integer() else float(budget_node.value)
+    total_alloc = sum(item["amount"] for item in expense_items)
+    if isinstance(total_alloc, float) and total_alloc.is_integer():
+        total_alloc = int(total_alloc)
+    rem = total_b - total_alloc
+    if isinstance(rem, float) and rem.is_integer():
+        rem = int(rem)
+    over = max(0, total_alloc - total_b)
+    if isinstance(over, float) and over.is_integer():
+        over = int(over)
+
+    return {
+        "budget_id": budget_node.id,
+        "total_budget": total_b,
+        "unit": budget_node.unit or "",
+        "items": expense_items,
+        "total_allocated": total_alloc,
+        "remaining_budget": rem,
+        "within_budget": total_alloc <= total_b,
+        "over_budget_by": over,
+    }

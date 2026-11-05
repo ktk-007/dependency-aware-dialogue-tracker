@@ -306,7 +306,16 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
         conv["actions"] = actions
 
     mode_str = "debug" if ss.get("debug_mode", False) else "normal"
-    resp_plan = generate_turn_response(user_text, ops, report, graph, mode=mode_str)
+    resp_plan = generate_turn_response(
+        user_text,
+        ops,
+        report,
+        graph,
+        mode=mode_str,
+        use_lm=bool(ss.get("use_lm", True)),
+        history=conv["messages"][:-1],
+    )
+    gen_trace = resp_plan.turn_trace.get("generation", {})
 
     conv["messages"].append({
         "role": "assistant", "time": now,
@@ -314,7 +323,9 @@ def process_message(user_text: str, ops: OpList | None = None, source: str = "lm
         "debug_text": resp_plan.debug_text,
         "legacy_tracker_text": "\n".join(texts),
         "banners": banners,
-        "chips": chips, "question": question, "source": source, "policy": policy.value,
+        "chips": chips, "question": question, "source": source,
+        "response_source": gen_trace.get("response_source", "deterministic_grounded"),
+        "policy": policy.value,
         "state_version": graph.state_version,
         "dialogue_action": resp_plan.dialogue_action,
         "turn_trace": resp_plan.turn_trace,
@@ -412,7 +423,8 @@ def details_panel() -> None:
     if last:
         with st.expander("Extractor & Pipeline Turn Trace (last turn)"):
             st.caption(
-                f"Extractor: `{last['source']}` · Dialogue Action: `{last.get('dialogue_action', '–')}` · "
+                f"Extractor: `{last['source']}` · Response Source: `{last.get('response_source', '–')}` · "
+                f"Dialogue Action: `{last.get('dialogue_action', '–')}` · "
                 f"State Version: `v{last.get('state_version', 0)}`"
             )
             if last.get("turn_trace"):

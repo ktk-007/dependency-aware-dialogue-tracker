@@ -233,8 +233,10 @@ _MONTH_RE = re.compile(
     re.IGNORECASE,
 )
 _LOCATION_RE = re.compile(
-    r"\b(?:in|to|at|near|around|visit|visiting)\s+"
+    r"\b(?:in|to|at|near|around|visit|visiting|for)\s+"
     r"(Cambridge|London|Oxford|Paris|Tokyo|Kyoto|Rome|New York|Bangalore|Mumbai|Delhi|"
+    r"Thailand|Bangkok|Phuket|Chiang Mai|Krabi|Bali|Goa|Manali|Kerala|Singapore|Dubai|"
+    r"Switzerland|Italy|Japan|Spain|Greece|Maldives|Vietnam|Europe|Asia|Australia|Canada|"
     r"centre|center|north|south|east|west|downtown)\b",
     re.IGNORECASE,
 )
@@ -257,7 +259,8 @@ _HARD_MAX_CUES = re.compile(
     re.IGNORECASE,
 )
 _AMBIGUOUS_BUDGET_REVISE_CUES = re.compile(
-    r"\b(adjust\s+(?:it|the\s+budget)|revise\s+(?:the\s+)?(?:total\s+)?budget|change\s+(?:the\s+)?(?:total\s+)?budget|update\s+(?:the\s+)?(?:total\s+)?budget)\b",
+    r"\b(adjust\s+(?:it|the\s+budget)|revise\s+(?:the\s+)?(?:total\s+)?budget|change\s+(?:the\s+)?(?:total\s+)?budget|"
+    r"update\s+(?:the\s+)?(?:total\s+)?budget|(?:want|need|set)\s+a\s+(?:good|decent|reasonable)\s+budget)\b",
     re.IGNORECASE,
 )
 _REAFFIRM_MODEL_CUES = re.compile(
@@ -299,7 +302,10 @@ _SIMULTANEOUS_CONFLICT_CUES = re.compile(
     r"\b(simultaneously|neither\s+replaces|both\s+mandatory|at\s+the\s+same\s+time|must\s+be\s+both|exactly\s+\d+.*\band\b.*exactly\s+\d+)\b",
     re.IGNORECASE,
 )
-_RETRACT_WORDS = re.compile(r"\b(cancel|remove|forget|never\s+mind|drop|scrap|no\s+longer\s+need)\b", re.IGNORECASE)
+_RETRACT_WORDS = re.compile(
+    r"\b(cancel|remove|forget|never\s+mind|drop|scrap|no\s+longer\s+(?:need|want|care\s+about)|don'?t\s+(?:need|want|care\s+about)\s+(?:the\s+)?)\b",
+    re.IGNORECASE,
+)
 _CONFIRM_WORDS = re.compile(r"\b(keep|confirm|still\s+valid|fine\s+with|still\s+need)\b", re.IGNORECASE)
 
 
@@ -362,6 +368,80 @@ def _parse_money(text: str) -> float | None:
         if val >= 100 or (val >= 25 and _BUDGET_WORDS.search(text)):
             return int(val) if val.is_integer() else val
     return None
+
+
+_BUDGET_CLAUSE_RE = re.compile(
+    r"\b(?:(?:my|our|the|a)\s+)?(?:total\s+|overall\s+|trip\s+|event\s+|project\s+|setup\s+|workshop\s+)?budget\s+"
+    r"(?:is|of|=|:|around|up\s+to|cannot\s+exceed|can'?t\s+exceed|must\s+not\s+exceed)?\s*"
+    r"(?:£|₹|€|\$|rs\.?\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k)?\b"
+    r"|\b(?:have|with)\s+(?:a\s+)?(?:£|₹|€|\$|rs\.?\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k)?\s+(?:total\s+)?budget\b",
+    re.IGNORECASE,
+)
+
+_ITEMIZED_EXPENSE_RE = re.compile(
+    r"(?:£|₹|€|\$|rs\.?\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k)?\s+(?:for|on|towards)\s+(?:the\s+|a\s+|an\s+|my\s+)?([a-zA-Z][a-zA-Z0-9\s_-]{1,28}?)"
+    r"(?=\s*(?:,|;|\.|and\b|with\b|plus\b|how\b|what\b|\?|$))",
+    re.IGNORECASE,
+)
+
+_NON_EXPENSE_TARGETS = frozenset({
+    "laptop", "a laptop", "new laptop", "college", "programming", "coding", "gaming",
+    "light gaming", "occasional gaming", "machine learning", "deep learning", "ml/dl",
+    "video editing", "office work", "assignments", "coursework", "data science",
+    "computer science", "cs", "graphic design", "value", "it", "budget", "total budget",
+    "night", "per night", "person", "people", "guests", "adults", "years",
+})
+
+
+def _classify_expense_category(item_label: str) -> str:
+    low = item_label.lower()
+    if any(w in low for w in ("boating", "hike", "hiking", "tour", "safari", "excursion", "diving", "activity", "activities", "sightseeing")):
+        return "activity"
+    if any(w in low for w in ("stay", "hotel", "resort", "hostel", "airbnb", "accommodation", "room", "lodging", "guesthouse")):
+        return "accommodation"
+    if any(w in low for w in ("flight", "flights", "train", "transport", "cab", "car", "rental", "bus", "ferry", "tickets")):
+        return "transport"
+    if any(w in low for w in ("food", "dining", "meals", "catering", "dinner", "lunch", "restaurant", "drinks")):
+        return "food_and_dining"
+    return "expense_item"
+
+
+def _extract_budget_and_itemized_expenses(text: str) -> tuple[float | None, list[tuple[str, float]]]:
+    """Extract an explicit total budget and any itemized expense allocations (<amount> for/on <item>)."""
+    cleaned = _VRAM_RE.sub("", _STORAGE_RE.sub("", _RAM_RE.sub("", _GENERIC_GB_RE.sub("", text))))
+    cleaned = _WEIGHT_RE.sub("", _LIFESPAN_RE.sub("", _SCREEN_RE.sub("", cleaned)))
+
+    total_budget: float | None = None
+    rest = cleaned
+    m_b = _BUDGET_CLAUSE_RE.search(cleaned)
+    if m_b:
+        raw_num = m_b.group(1) or m_b.group(3)
+        raw_k = m_b.group(2) or m_b.group(4)
+        if raw_num:
+            v = float(raw_num.replace(",", "")) * (1000 if raw_k else 1)
+            total_budget = int(v) if v.is_integer() else v
+            rest = cleaned[:m_b.start()] + " " + cleaned[m_b.end():]
+
+    items: list[tuple[str, float]] = []
+    for m in _ITEMIZED_EXPENSE_RE.finditer(rest):
+        raw_amt, raw_k, raw_item = m.group(1), m.group(2), m.group(3)
+        item_clean = re.sub(r"\s+", " ", raw_item.strip()).strip(" ,;.")
+        item_low = item_clean.lower()
+        if (
+            not item_clean
+            or item_low in _NON_EXPENSE_TARGETS
+            or _extract_purposes(item_clean)
+            or _BRAND_RE.search(item_clean)
+            or _MODEL_RE.search(item_clean)
+        ):
+            continue
+        amt = float(raw_amt.replace(",", "")) * (1000 if raw_k else 1)
+        if amt <= 0:
+            continue
+        num_amt: float = int(amt) if amt.is_integer() else amt
+        items.append((item_clean, num_amt))
+
+    return total_budget, items
 
 
 def _canonical_brand(raw: str) -> str:
@@ -657,10 +737,13 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
 
     # 1. RETRACT / WITHDRAWAL
     if _RETRACT_WORDS.search(message):
+        msg_l = message.lower()
         for nid in reversed(existing_ids):
             n = graph.node(nid)
             if n.status == Status.RETRACTED:
                 continue
+            lbl_l = n.label.strip().lower()
+            val_l = str(n.value).strip().lower() if n.value is not None else ""
             if (
                 (_HELI_WORDS.search(message) and _HELI_WORDS.search(n.label))
                 or (_HOTEL_WORDS.search(message) and _HOTEL_WORDS.search(n.label))
@@ -670,10 +753,14 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
                 or (_RESTAURANT_WORDS.search(message) and _RESTAURANT_WORDS.search(n.label))
                 or (_TRAIN_WORDS.search(message) and _TRAIN_WORDS.search(n.label))
                 or (re.search(r"\b(gpu|graphics)\b", message, re.I) and canonical_slot(n.label) == "gpu")
-                or (nid.lower() in message.lower())
+                or (nid.lower() in msg_l)
+                or (len(lbl_l) >= 3 and re.search(rf"\b{re.escape(lbl_l.replace('_', ' '))}\b", msg_l))
+                or (len(val_l) >= 3 and not val_l.isdigit() and re.search(rf"\b{re.escape(val_l)}\b", msg_l))
             ):
                 ops.append({"op": "RETRACT", "id": nid})
                 break
+        if ops:
+            return parse_ops(json.dumps({"ops": ops}))
 
     # 2. CONFIRM ("keep the hotel", "confirm D1", "I still need at least 16GB RAM")
     if _CONFIRM_WORDS.search(message) and not is_change and not is_simultaneous_conflict:
@@ -736,6 +823,55 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     # When a specific candidate model is priced (e.g. "I'm thinking about Dell XPS 15 at ₹200,000"),
     # money is the candidate's price, NOT a budget revision!
     is_candidate_price_only = bool(model_m and money is not None and not _BUDGET_WORDS.search(message) and not is_hard_max_msg)
+
+    # 4b. Multi-item budget & itemized expense allocations (CI-04, CI-05, CI-14: e.g. "My total budget is 50,000, with 20,000 for boating and 10,000 for stay. How much is left?")
+    explicit_total_budget, itemized_expenses = _extract_budget_and_itemized_expenses(message)
+    if itemized_expenses and (
+        len(itemized_expenses) >= 2
+        or explicit_total_budget is not None
+        or _find_assumption("budget") is not None
+    ):
+        b_id_now = _find_assumption("budget")
+        if explicit_total_budget is not None:
+            was_existing = b_id_now is not None
+            b_modality = "hard_constraint" if is_hard_max_msg else "committed"
+            b_event = "TIGHTEN" if is_hard_max_msg else ("EXPLICIT_REVISION" if was_existing else "ADDITION")
+            b_id_now = _upsert_assumption(
+                "budget",
+                explicit_total_budget,
+                status="active",
+                modality=b_modality,
+                event_type=b_event,
+                unit=currency,
+            )
+        if loc_m:
+            _upsert_assumption("location", loc_m.group(1).title() if " " in loc_m.group(1) else loc_m.group(1).capitalize())
+        if month_m:
+            _upsert_assumption("month", month_m.group(0).capitalize())
+
+        for item_label, item_amt in itemized_expenses:
+            existing_did = _find_existing_decision(item_label)
+            did = existing_did if existing_did else _next_local("D")
+            deps = [b_id_now] if b_id_now else []
+            cs = [{"type": "budget_total", "budget_id": b_id_now}] if b_id_now else []
+            cat = _classify_expense_category(item_label)
+            ops.append({
+                "op": "ADD_DECISION",
+                "id": did,
+                "label": item_label,
+                "value": item_amt,
+                "depends_on": deps,
+                "constraints": cs,
+                "unit": currency,
+                "specs": {
+                    "price": item_amt,
+                    "expense_item": True,
+                    "category": cat,
+                    "evidence_source": "user-provided",
+                },
+                "provenance": message.strip()[:120],
+            })
+        return parse_ops(json.dumps({"ops": ops}))
 
     # 5. Budget assumption & Flexibility / Hard-cap separation (Section 2.1, T2, T8, T9)
     budget_id = _find_assumption("budget")
