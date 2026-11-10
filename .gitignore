@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.streamlit/secrets.toml
+eval/results.json
+data/external/
+*.log
+.idea/
+.vscode/

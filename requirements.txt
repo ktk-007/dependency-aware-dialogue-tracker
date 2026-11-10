@@ -1,0 +1,5 @@
+streamlit>=1.38.0
+# Optional, only for local language models:
+# torch>=2.1.0
+# transformers>=4.40.0
+# accelerate>=0.28.0
