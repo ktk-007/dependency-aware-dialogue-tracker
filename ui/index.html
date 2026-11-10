@@ -22,9 +22,22 @@
 html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--text);font:14px/1.45 Inter,"Segoe UI",system-ui,sans-serif;overflow:hidden}
 button{font:inherit;color:inherit;cursor:pointer}
-.app{display:grid;grid-template-columns:260px minmax(380px,1fr) minmax(420px,1.05fr);height:100vh}
+:root{--sw:260px}
+body.sidecollapsed{--sw:0px}
+.app{display:grid;grid-template-columns:var(--sw) minmax(380px,1fr) minmax(420px,1.05fr);height:100vh;transition:grid-template-columns .18s}
 /* sidebar */
-.side{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.side{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+body.sidecollapsed .side{visibility:hidden;border-right:0}
+.sidebody{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column}
+.brand .grow{flex:1;min-width:0}.brand .grow span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ibtn{border:1px solid var(--line);background:var(--panel2);width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-size:15px;line-height:1;flex:none}
+.ibtn:hover{border-color:var(--pri)}
+details.sbox{margin:6px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}
+details.sbox>summary{cursor:pointer;padding:8px 11px;font-size:12px;font-weight:600;list-style:none;display:flex;justify-content:space-between;color:var(--mut);letter-spacing:.04em;text-transform:uppercase}
+details.sbox>summary::-webkit-details-marker{display:none}
+details.sbox>summary::after{content:'▾'}
+details.sbox[open]>summary::after{content:'▴'}
+details.sbox .demos,details.sbox .sfoot{padding:0 10px 10px}
 .brand{display:flex;gap:10px;align-items:center;padding:16px 16px 8px}
 .logo{width:34px;height:34px;border-radius:10px;background:var(--pri);color:#fff;display:grid;place-items:center;font-weight:700}
 .brand b{display:block;font-size:15px}.brand span{font-size:11.5px;color:var(--mut)}
@@ -33,7 +46,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .btn.pri{background:var(--pri);border-color:var(--pri);color:#fff;font-weight:600}
 .newc{margin:8px 14px;width:calc(100% - 28px)}
 .sec{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);padding:12px 16px 4px}
-.convs{overflow:auto;flex:1;padding:0 8px;min-height:60px}
+.convs{flex:1 0 auto;padding:0 8px;min-height:260px}
 .conv{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;cursor:pointer;border:1px solid transparent}
 .conv:hover{background:var(--panel2)}.conv.on{background:var(--pri-soft);border-color:var(--pri)}
 .conv .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
@@ -42,8 +55,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 .demos{padding:0 14px 6px;display:grid;gap:6px}
 .demo{text-align:left;padding:7px 10px;border-radius:9px;border:1px dashed var(--line);background:transparent}
 .demo:hover{border-color:var(--pri);background:var(--pri-soft)}.demo b{display:block;font-size:12.5px}.demo span{font-size:11px;color:var(--mut)}
-.foot{border-top:1px solid var(--line);padding:12px 14px;display:grid;gap:8px}
-.foot label{font-size:11px;color:var(--mut);display:block;margin-bottom:3px}
+.sfoot{display:grid;gap:8px}
+.sfoot label{font-size:11px;color:var(--mut);display:block;margin-bottom:3px}
 select{width:100%;padding:7px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--text)}
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px;background:var(--mut)}
@@ -141,34 +154,38 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:11.5px;margin:6px 0 0;m
 .hint{color:var(--mut);font-size:12px}
 .fab{display:none}
 @media (max-width:1100px){
-  .app{grid-template-columns:230px 1fr}
-  .right{position:fixed;inset:0 0 0 230px;z-index:5;display:none}
+  :root{--sw:230px}
+  .app{grid-template-columns:var(--sw) 1fr}
+  .right{position:fixed;inset:0 0 0 var(--sw);z-index:5;display:none}
   body.showright .right{display:flex}
   .fab{display:block;position:fixed;right:14px;bottom:76px;z-index:6;background:var(--pri);color:#fff;border:0;border-radius:999px;padding:10px 16px;font-weight:700;box-shadow:var(--shadow)}
 }
 @media (max-width:720px){
   .app{grid-template-columns:1fr}.side{position:fixed;inset:0 25% 0 0;z-index:7;display:none}
   body.showside .side{display:flex}.right{inset:0}
-  .menu{display:inline-block!important}.m{max-width:96%}
+  .m{max-width:96%}
+  .app{grid-template-columns:1fr}body.sidecollapsed .side{visibility:visible}
 }
-.menu{display:none}
+.menu{display:inline-block}
 </style>
 </head>
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><div class="logo">D</div><div><b>DARC</b><span>Dependency-aware dialogue state</span></div></div>
+    <div class="brand"><div class="logo">D</div><div class="grow"><b>DARC</b><span>Dialogue state tracking</span></div>
+      <button class="ibtn" id="theme" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
+      <button class="ibtn" id="collapse" title="Hide sidebar" aria-label="Hide sidebar">«</button></div>
     <button class="btn pri newc" id="newc">＋ New Conversation</button>
-    <div class="sec">Conversations</div>
-    <div class="convs" id="convs"></div>
-    <div class="sec">Try a scenario</div>
-    <div class="demos" id="demos"></div>
-    <div class="foot">
-      <div><label>Model</label><select id="model"></select>
-        <div class="hint" style="margin-top:4px"><span class="dot" id="mdot"></span><span id="mlabel"></span></div></div>
-      <div class="row"><span>DeBERTa verifier</span><select id="ver" style="width:96px"><option value="off">off</option><option value="nli">on</option></select></div>
-      <div class="row"><span>Compare with plain bot</span><input type="checkbox" id="cmp"></div>
-      <div class="row"><span>Theme</span><button class="btn" id="theme">Light / Dark</button></div>
+    <div class="sidebody">
+      <div class="sec">Conversations</div>
+      <div class="convs" id="convs"></div>
+      <details class="sbox"><summary>Try a scenario</summary><div class="demos" id="demos"></div></details>
+      <details class="sbox"><summary>Settings</summary><div class="sfoot">
+        <div><label class="hint">Model</label><select id="model"></select>
+          <div class="hint" style="margin-top:4px"><span class="dot" id="mdot"></span><span id="mlabel"></span></div></div>
+        <div class="row"><span>DeBERTa verifier</span><select id="ver" style="width:96px"><option value="off">off</option><option value="nli">on</option></select></div>
+        <div class="row"><span>Compare with plain bot</span><input type="checkbox" id="cmp"></div>
+      </div></details>
     </div>
   </aside>
 
@@ -205,7 +222,10 @@ const fmt=v=>typeof v==="number"?(Number.isInteger(v)?v.toLocaleString():String(
 function setTheme(t){S.theme=t;document.documentElement.dataset.theme=t;try{localStorage.setItem("darc_theme",t)}catch(e){};if(S.net)drawGraph()}
 try{setTheme(localStorage.getItem("darc_theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"))}catch(e){setTheme("light")}
 $("#theme").onclick=()=>setTheme(S.theme==="dark"?"light":"dark");
-$("#menu").onclick=()=>document.body.classList.toggle("showside");
+function toggleSide(){if(matchMedia("(max-width:720px)").matches){document.body.classList.toggle("showside");return}
+  const c=document.body.classList.toggle("sidecollapsed");try{localStorage.setItem("darc_side",c?"1":"0")}catch(e){}}
+try{if(localStorage.getItem("darc_side")==="1")document.body.classList.add("sidecollapsed")}catch(e){}
+$("#menu").onclick=toggleSide;$("#collapse").onclick=toggleSide;
 $("#fab").onclick=()=>document.body.classList.toggle("showright");
 
 /* ---------- sidebar ---------- */
