@@ -55,6 +55,8 @@ class App:
             self.cfg.update(verifier=mode, verifier_label=getattr(ver, "name", "none") if ver else "none",
                             verifier_status=status, act_model=act_model)
             for c in self.convs.values():
+                if c.get("static"):
+                    continue
                 c["session"].set_verifier(ver)
             self._active_verifier = ver
         return self.public_cfg()
@@ -97,6 +99,8 @@ class App:
             self.cfg.update(backend=backend, model=model, host=host, status=status, models=models)
             self.llm = llm
             for c in self.convs.values():
+                if c.get("static"):
+                    continue
                 c["session"].set_llm(llm, self.label())
         return self.public_cfg()
 
@@ -108,6 +112,23 @@ class App:
         c["label"] = self.label()
         c["live"] = self.llm is not None
         return c
+
+    # ------------------------------------------------------------ recorded demos
+    def load_saved(self, folder) -> int:
+        """Recorded conversations (ui/saved/*.json) are shown as read-only demos: instant, and they work offline."""
+        import json as _json
+        from pathlib import Path
+        n = 0
+        for f in sorted(Path(folder).glob("*.json")):
+            try:
+                data = _json.loads(f.read_text(encoding="utf-8"))
+            except Exception:                                   # noqa: BLE001
+                continue
+            cid = "demo-" + f.stem
+            self.convs[cid] = {"id": cid, "title": data.get("title", f.stem), "created": 0, "updated": 0,
+                               "static": data, "session": None, "messages": data.get("messages", []), "last_trace": None}
+            n += 1
+        return n
 
     # ------------------------------------------------------------ conversations
     def new_conv(self) -> dict:
@@ -126,15 +147,22 @@ class App:
         return c
 
     def summary(self, c: dict) -> dict:
+        if c.get("static"):
+            return {"id": c["id"], "title": c["title"], "turns": c["static"]["snapshot"]["turn"], "updated": 0, "recorded": True}
         return {"id": c["id"], "title": c["title"], "turns": c["session"].engine.g.turn, "updated": c["updated"]}
 
     def detail(self, c: dict) -> dict:
+        if c.get("static"):
+            return {"id": c["id"], "title": c["title"], "messages": c["messages"], "snapshot": c["static"]["snapshot"],
+                    "config": self.public_cfg(), "recorded": True, "note": c["static"].get("note", "")}
         return {"id": c["id"], "title": c["title"], "messages": c["messages"], "snapshot": c["session"].snapshot(),
                 "config": self.public_cfg()}
 
     def turn(self, cid: str, text: str, compare: bool = False) -> dict:
         with self.lock:
             c = self.conv(cid)
+            if c.get("static"):
+                raise PermissionError("This is a recorded demo (read-only). Click New Conversation to chat live.")
             res = c["session"].turn(text, compare=compare)
             tr = res.trace
             if c["title"] == "New conversation":
@@ -230,7 +258,7 @@ def make_handler(app: App):
                     return self._json(app.turn(parts[2], text, bool(body.get("compare"))))
                 if path == "/api/plugin/observe":
                     with app.lock:
-                        cid = body.get("conversation") or next(iter(app.convs), None) or app.new_conv()["id"]
+                        cid = body.get("conversation") or next((k for k, v in app.convs.items() if not v.get("static")), None) or app.new_conv()["id"]
                         c = app.conv(cid)
                         tr = c["session"].observe(str(body.get("text", "")))
                         c["last_trace"] = tr
@@ -248,6 +276,8 @@ def make_handler(app: App):
                         return self._json({"reply": reply, "source": source, "check": chk})
             except KeyError:
                 return self._json({"error": "unknown conversation"}, 404)
+            except PermissionError as exc:
+                return self._json({"error": str(exc)}, 403)
             except Exception as exc:                     # noqa: BLE001
                 return self._json({"error": f"{type(exc).__name__}: {exc}"}, 500)
             self._json({"error": "not found"}, 404)
@@ -256,7 +286,8 @@ def make_handler(app: App):
             parts = urlparse(self.path).path.strip("/").split("/")
             if len(parts) == 3 and parts[:2] == ["api", "conversations"]:
                 with app.lock:
-                    app.convs.pop(parts[2], None)
+                    if not parts[2].startswith("demo-"):
+                        app.convs.pop(parts[2], None)
                 return self._json({"ok": True})
             self._json({"error": "not found"}, 404)
 
@@ -266,6 +297,7 @@ def make_handler(app: App):
 def serve(host: str = "127.0.0.1", port: int = 8000, backend: str = "auto", model: str = "",
           ollama_host: str = "http://localhost:11434", block: bool = True, verifier: str = "off", act_model: str = ""):
     app = App(backend, model, ollama_host, verifier, act_model)
+    app.load_saved(Path(__file__).resolve().parent.parent / "ui" / "saved")
     srv = ThreadingHTTPServer((host, port), make_handler(app))
     srv.daemon_threads = True
     if block:

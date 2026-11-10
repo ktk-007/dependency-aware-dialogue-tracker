@@ -69,3 +69,18 @@ class Server(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordedDemos(unittest.TestCase):
+    def test_saved_demos_load_and_are_read_only(self):
+        from pathlib import Path
+        from darc2.server import App
+        app = App("offline", "", "http://localhost:11434", "off", "")
+        n = app.load_saved(Path(__file__).resolve().parent.parent / "ui" / "saved")
+        self.assertGreaterEqual(n, 3)
+        c = next(iter(app.convs.values()))
+        d = app.detail(c)
+        self.assertTrue(d["recorded"])
+        self.assertTrue(d["snapshot"]["nodes"])
+        with self.assertRaises(PermissionError):
+            app.turn(c["id"], "hello", False)

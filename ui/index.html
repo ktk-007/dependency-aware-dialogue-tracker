@@ -210,9 +210,11 @@ $("#fab").onclick=()=>document.body.classList.toggle("showright");
 
 /* ---------- sidebar ---------- */
 function renderSide(){
-  $("#convs").innerHTML=S.convs.map(c=>`<div class="conv ${c.id===S.id?"on":""}" data-id="${c.id}"><span class="t">${esc(c.title)}</span><small>${c.turns}</small><button class="x" data-del="${c.id}" title="Delete">✕</button></div>`).join("")||`<div class="hint" style="padding:8px">No conversations yet.</div>`;
+  const row=c=>`<div class="conv ${c.id===S.id?"on":""}" data-id="${c.id}"><span class="t">${c.recorded?"▶ ":""}${esc(c.title)}</span><small>${c.turns}</small>${c.recorded?"":`<button class="x" data-del="${c.id}" title="Delete">✕</button>`}</div>`;
+  const rec=S.convs.filter(c=>c.recorded).sort((a,b)=>a.id<b.id?-1:1),live=S.convs.filter(c=>!c.recorded);
+  $("#convs").innerHTML=(rec.length?`<div class="hint" style="padding:6px 8px 2px">Recorded demos (ready to show)</div>`+rec.map(row).join("")+`<div class="hint" style="padding:10px 8px 2px">Your conversations</div>`:"")+(live.map(row).join("")||`<div class="hint" style="padding:8px">No conversations yet.</div>`);
   $("#convs").querySelectorAll(".conv").forEach(el=>el.onclick=e=>{if(e.target.dataset.del)return;open(el.dataset.id)});
-  $("#convs").querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{await api("/api/conversations/"+b.dataset.del,null,"DELETE");await loadList();if(S.id===b.dataset.del){S.convs.length?open(S.convs[0].id):newConv()}else renderSide()});
+  $("#convs").querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{await api("/api/conversations/"+b.dataset.del,null,"DELETE");await loadList();if(S.id===b.dataset.del){const l=S.convs.filter(c=>!c.recorded);l.length?open(l[0].id):newConv()}else renderSide()});
   $("#demos").innerHTML=S.demos.map((d,i)=>`<button class="demo" data-i="${i}"><b>${esc(d.name)}</b><span>${esc(d.blurb)}</span></button>`).join("");
   $("#demos").querySelectorAll(".demo").forEach(b=>b.onclick=()=>runDemo(S.demos[+b.dataset.i]));
   const c=S.cfg||{};
@@ -481,12 +483,13 @@ function mini(){
 }
 
 /* ---------- boot ---------- */
-function renderAll(){renderSide();renderMsgs();renderTiles();renderTabs();renderPane()}
+function renderAll(){$("#inp").placeholder=S.d&&S.d.recorded?"Recorded demo (read-only). Click New Conversation to chat live.":"Type a message…";renderSide();renderMsgs();renderTiles();renderTabs();renderPane()}
 $("#inp").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){}});
 window.addEventListener("resize",()=>{if(S.net)mini()});
 (async function(){
   S.cfg=await api("/api/config");S.demos=await api("/api/demos");await loadList();
-  if(S.convs.length)await open(S.convs[0].id);else await newConv();
+  const rec=S.convs.filter(c=>c.recorded).sort((a,b)=>a.id<b.id?-1:1);
+  if(rec.length)await open(rec[0].id);else if(S.convs.length)await open(S.convs[0].id);else await newConv();
 })();
 </script>
 </body>

@@ -69,8 +69,24 @@ def _bare_number_without_unit(p: Proposal, said: str) -> bool:
     return False
 
 
+_DROP_CUES = ("forget", "drop", "remove", "scrap", "cancel", "never mind", "nevermind", "not considering",
+              "no longer", "rule out", "ruled out", "exclude", "withdraw", "retract", "don't want", "do not want", "skip")
+
+
 def repair(props: list[Proposal], user_text: str, graph, diags: list[Diagnostic], history=()) -> list[Proposal]:
     said = " ".join(list(history) + [user_text]).lower()
+    # choosing one option does not withdraw the others (the engine displaces the previous selection by itself):
+    # a RETRACT of a decision beside a DECIDE is the model's slip unless the user actually asked to drop it
+    if any(q.op == Op.DECIDE for q in props) and not any(c in user_text.lower() for c in _DROP_CUES):
+        kept_props = []
+        for q in props:
+            n = graph.nodes.get(q.target) if q.target else None
+            if q.op == Op.RETRACT and q.kind == Kind.DECISION and (n is None or n.kind == Kind.DECISION):
+                diags.append(Diagnostic("info", "dropped_spurious_retract",
+                                        "Choosing an option does not withdraw the alternatives; RETRACT ignored.", q.raw))
+                continue
+            kept_props.append(q)
+        props = kept_props
     out: list[Proposal] = []
     for p in props:
         # a unit the user never mentioned is the model's guess (a currency, say); drop it when the user typed the

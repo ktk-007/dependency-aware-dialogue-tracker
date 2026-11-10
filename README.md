@@ -128,3 +128,11 @@ eval/              scenario generator, baselines, runner
 tests/             regression + trace tests
 app.py             Streamlit demo
 ```
+
+
+## Recorded demos
+
+`ui/saved/*.json` are real conversations recorded with Qwen 2.5 7B + DeBERTa (laptop, car, and a phone stress test that
+tries to confuse the bot). They appear at the top of the sidebar under "Recorded demos", open instantly (also offline)
+and are read-only. Record your own with
+`python -m eval.record_demo <name> "<title>" <lines.json|laptop>` while the server is running.

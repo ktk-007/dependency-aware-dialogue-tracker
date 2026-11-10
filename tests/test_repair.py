@@ -130,3 +130,20 @@ class ConvertedUnit(unittest.TestCase):
         e.ingest(json.dumps({"operations": [{"op": "ADD", "kind": "CONSTRAINT", "subject": "car", "attribute": "price",
                                              "comparator": "<", "bound": 15, "unit": "lakhs"}]}), "my budget is 15 lakhs")
         self.assertEqual(e.g.nodes["C1"].unit, "lakhs")
+
+
+class SelectDoesNotRetractAlternatives(unittest.TestCase):
+    def test_select_beside_retract_is_dropped(self):
+        from darc2.engine import DarcEngine as Engine
+        from darc2.types import Proposal, Op, Kind, Diagnostic
+        from darc2.repair import repair
+        e = Engine(make_replies=False)
+        e.g.turn = 1
+        props = [Proposal(op=Op.DECIDE, kind=Kind.DECISION, attribute="item", value="Beta"),
+                 Proposal(op=Op.RETRACT, kind=Kind.DECISION, target="D1", attribute="item")]
+        diags = []
+        out = repair(props, "let's go with Beta", e.g, diags)
+        self.assertEqual([p.op for p in out], [Op.DECIDE])
+        diags = []
+        out = repair(props, "let's go with Beta and forget Alpha", e.g, diags)
+        self.assertEqual(len(out), 2)
