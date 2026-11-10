@@ -147,7 +147,7 @@ def decide_act(acts, tau: float = 0.5, margin: float = 0.15):
 
 def sentence_of(node) -> str:
     """A plain-English statement of what a node asserts, for NLI. Built from structure, not from domain words."""
-    from .types import Kind
+    from .types import Kind, fmt_num
     subj = "" if node.subject in ("", "_") else f"the {node.subject}'s "
     unit = f" {node.unit}" if node.unit else ""
     if node.kind == Kind.DECISION:
@@ -155,5 +155,5 @@ def sentence_of(node) -> str:
     if node.kind == Kind.CONSTRAINT:
         words = {"<=": "at most", "<": "less than", ">=": "at least", ">": "more than", "==": "exactly"}
         attr = (node.alias or "amount") if node.attribute.strip() == "*" else node.attribute
-        return f"{subj}{attr} must be {words.get(node.comparator, node.comparator)} {node.bound:g}{unit}.".capitalize()
+        return f"{subj}{attr} must be {words.get(node.comparator, node.comparator)} {fmt_num(node.bound)}{unit}.".capitalize()
     return f"{subj}{node.attribute} is {node.value}{unit}.".capitalize() if subj else f"The {node.attribute} is {node.value}{unit}."

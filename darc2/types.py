@@ -67,6 +67,15 @@ def norm(text: Any) -> str:
     return " ".join(out)
 
 
+def fmt_num(x) -> str:
+    """1500000 -> '1,500,000' (never '1.5e+06')."""
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return str(x)
+    return f"{int(f):,}" if f.is_integer() else f"{f:,.6g}"
+
+
 def same_entity(a: Any, b: Any) -> bool:
     """'Acme' and 'Acme widget' name the same thing; 'Acme' and 'Acme dock' might not, so only a leading
     match with at most two extra words counts."""
@@ -141,7 +150,7 @@ class Node:
             attr = (self.alias or "amounts") if self.attribute.strip() == "*" else self.attribute
             if self.attribute.strip() == "*" and self.alias:
                 agg = ""
-            return f"{s}{agg}{attr} {self.comparator} {self.bound:g}{(' ' + self.unit) if self.unit else ''}{sc}"
+            return f"{s}{agg}{attr} {self.comparator} {fmt_num(self.bound)}{(' ' + self.unit) if self.unit else ''}{sc}"
         if self.kind == Kind.DECISION:
             return f"{self.attribute} → {self.value}"
         u = f" {self.unit}" if self.unit else ""

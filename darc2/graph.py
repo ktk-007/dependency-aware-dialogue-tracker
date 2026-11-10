@@ -181,6 +181,12 @@ class DependencyGraph:
                 return False
         return True
 
+    def _is_option(self, subject) -> bool:
+        """Is this subject one of the alternatives being chosen between? A limit on the thing being chosen
+        applies to each of its options (a limit on 'the item' also binds a particular named item)."""
+        return any(d.kind == Kind.DECISION and d.group and d.status != Status.RETRACTED and same_entity(d.value, subject)
+                   for d in self.nodes.values())
+
     def evaluate_constraints(self) -> tuple[dict[str, list[str]], dict[str, dict]]:
         violated: dict[str, list[str]] = defaultdict(list)
         info: dict[str, dict] = {}
@@ -198,7 +204,7 @@ class DependencyGraph:
                         continue
                 elif norm(n.attribute) != attr:
                     continue
-                if subj not in ("", "_") and norm(n.subject) != subj:
+                if subj not in ("", "_") and norm(n.subject) != subj and not self._is_option(n.subject):
                     continue
                 if not self.counted(n):
                     continue

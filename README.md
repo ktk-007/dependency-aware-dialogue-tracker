@@ -86,6 +86,29 @@ The UI: chat with inline tags, and a right panel with Graph (free-drag workspace
     run on your machine. Run `python -m eval.run_eval --backend ollama` and report those numbers, including failures.
   * Extraction quality of a 1.5B to 3B model is the expected bottleneck. The trace inspector shows exactly where.
 
+
+## Live test on a real model (Qwen 2.5 7B via Ollama + DeBERTa-v3, RTX 4050 6 GB)
+
+`python -m eval.live_conv` replays a conversation against the running server and prints what was understood each turn
+(`eval/conv_car.json` is a second domain; the default is a laptop conversation).
+
+What held up on a domain the engine was never tuned for (buying a car): a limit stated as "15 lakhs"; needs tracked as
+facts; a considered then selected option; the selected option's price flagged as breaking the limit and said so in
+natural language; a switch of option displacing the earlier one; "22,00,000" not mistaken for a typo; "I don't like X"
+stored as a negative preference.
+
+Fixes that came directly from live failures (each has a regression test in `tests/test_repair.py`): a limit restated by
+the model as a "contradiction" of itself; an item's price mistaken for a new budget; units the user never said; a number
+the model converted but kept the old unit; a what-if left behind after it was committed; a reply check that rejected
+honest reports of a violation; DeBERTa judging two independent needs as contradictory (now needs both directions).
+
+Known limits, stated plainly:
+* Tested live on two conversations only. Unusual phrasing can still be missed or mis-filed.
+* Qwen 3B returned no usable tracking; 7B is the smallest model that works. Each reply takes about 10 to 25 seconds
+  (two model calls plus the DeBERTa check on CPU).
+* The chat model's own product knowledge (specs, prices) can be wrong; DARC tracks what the user said, not product facts.
+* Preference scoping and wording are sometimes odd ("not bulky" for "I don't like bulky ones").
+
 ## Layout
 
 ```

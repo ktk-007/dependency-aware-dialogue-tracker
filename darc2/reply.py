@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 from .prefs import tokens
-from .types import Kind, Status, to_number
+from .types import Kind, Status, fmt_num, to_number
 
 _NUM = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
 
@@ -73,7 +73,7 @@ def change_summary(engine, tr) -> str:
     for nid, cids in tr.impact.get("newly_violated", {}).items():
         if g.nodes[nid].kind == Kind.CONSTRAINT:
             info = tr.flags["constraints"].get(nid, {})
-            tot = f" (current total {info['total']:g})" if info.get("total") is not None else ""
+            tot = f" (current total {fmt_num(info['total'])})" if info.get("total") is not None else ""
             lines.append(f"Constraint violated: {lab(nid)}{tot}.")
         else:
             lines.append(f"Violates {', '.join(cids)}: {lab(nid)}.")
@@ -117,19 +117,47 @@ def _verify_with_nli(engine, tr, text: str) -> list[str]:
             x = to_number(n.bound if n.kind == Kind.CONSTRAINT else n.value)
             if x is not None:
                 hypo.add(x)
+    # items the engine itself flags as violating / stale are exactly what a good reply should talk about:
+    # a sentence reporting them is not a contradiction of the state
+    flagged = engine.g.flags()
+    reported = set(flagged["violated"]) | set(flagged["stale"])
+    for ids in flagged["violated"].values():
+        reported |= set(ids)
+    rep_nums = set()
+    for nid in reported:
+        n = engine.g.nodes.get(nid)
+        if n is not None:
+            x = to_number(n.bound if n.kind == Kind.CONSTRAINT else n.value)
+            if x is not None:
+                rep_nums.add(x)
+    live = [(nid, prem) for nid, prem in live if nid not in reported]
+    if not live:
+        return []
     pairs, meta = [], []
     for sent in split_sentences(text):
         if sent.endswith("?"):
+            continue
+        if rep_nums and rep_nums & {to_number(m.replace(",", "")) for m in re.findall(r"\d[\d,]*(?:\.\d+)?", sent)}:
             continue
         if hypo and hypo & {to_number(m.replace(",", "")) for m in re.findall(r"\d[\d,]*(?:\.\d+)?", sent)}:
             continue
         st = tokens(sent)
         ranked = sorted(live, key=lambda t: -len(tokens(t[1]) & st))
         for nid, prem in ranked[:3]:
-            if tokens(prem) & st:
+            shared = tokens(prem) & st
+            if len(shared) >= 2 or any(t.isdigit() for t in shared):
                 pairs.append((prem, sent))
                 meta.append((nid, sent))
     issues = []
+    for cid in flagged["violated"]:
+        c = engine.g.nodes.get(cid)
+        if c is None or c.kind != Kind.CONSTRAINT or not c.alias:
+            continue
+        for sent in split_sentences(text):
+            for m in re.finditer(re.escape(c.alias.lower()) + r"\W+(?:\w+\W+){0,3}?(\d[\d,]*(?:\.\d+)?)", sent.lower()):
+                x = to_number(m.group(1).replace(",", ""))
+                if x is not None and x != c.bound and x in rep_nums:
+                    issues.append(f"states the {c.alias} as {m.group(1)}, but it is {fmt_num(c.bound)}")
     if pairs:
         for (nid, sent), (prem, _), r in zip(meta, pairs, v.relations(pairs)):
             if not r:
@@ -166,7 +194,7 @@ def check_reply(engine, tr, text: str) -> dict:
             allowed |= _nums(str(e["before"]))
     for x in reply_nums:
         if x in stale_vals and x not in allowed:
-            issues.append(f"mentions superseded value {x:g}")
+            issues.append(f"mentions superseded value {fmt_num(x)}")
     lowered = text.lower()
     if tr.clarifications and "?" not in text:
         issues.append("did not ask the clarifying question")

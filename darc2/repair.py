@@ -36,9 +36,54 @@ def _related(a, b) -> bool:
     return bool(_words(a) & _words(b))
 
 
-def repair(props: list[Proposal], user_text: str, graph, diags: list[Diagnostic]) -> list[Proposal]:
+_FUNCTION_WORDS = {'and', 'or', 'but', 'for', 'to', 'in', 'is', 'im', 'i', 'the', 'a', 'an', 'with', 'so', 'on', 'at', 'it',
+                   'if', 'then', 'we', 'my', 'of', 'as', 'by', 'that', 'this', 'which', 'when', 'please', 'ok', 'only', 'max',
+                   'total', 'approx', 'not', 'no', 'yes', 'can', 'be', 'are', 'am', 'will', 'would', 'should', 'also'}
+
+
+def _converted_value(p: Proposal, said: str) -> bool:
+    """The user wrote 'N <unit>' but the proposal carries a different number with the same unit: the model
+    converted the value (15 lakhs -> 1500000) and the unit no longer applies."""
+    unit = str(p.unit).lower().strip(". ")
+    x = to_number(p.bound if p.kind == Kind.CONSTRAINT else p.value)
+    if x is None or not unit:
+        return False
+    seen = [to_number(m.replace(",", "")) for m in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*" + re.escape(unit), said)]
+    seen = [v for v in seen if v is not None]
+    return bool(seen) and x not in seen
+
+
+def _bare_number_without_unit(p: Proposal, said: str) -> bool:
+    unit = str(p.unit).lower().strip(". ")
+    if unit in said or unit[:4] in said:
+        return False
+    x = to_number(p.bound if p.kind == Kind.CONSTRAINT else p.value)
+    if x is None:
+        return False
+    digits = f"{int(x):,}" if float(x).is_integer() else str(x)
+    for form in {digits, digits.replace(",", ""), f"{int(x)}" if float(x).is_integer() else str(x)}:
+        for m in re.finditer(re.escape(form) + r"(?![\d,.]*\d)\s*([a-z%]*)", said):
+            if m.group(1) and m.group(1) not in _FUNCTION_WORDS:
+                return False          # a word follows the number: the user did give some unit
+            return True               # the number appears bare
+    return False
+
+
+def repair(props: list[Proposal], user_text: str, graph, diags: list[Diagnostic], history=()) -> list[Proposal]:
+    said = " ".join(list(history) + [user_text]).lower()
     out: list[Proposal] = []
     for p in props:
+        # a unit the user never mentioned is the model's guess (a currency, say); drop it when the user typed the
+        # number bare ("120,000") and no such unit appears anywhere in what they said
+        if p.unit and _converted_value(p, said):
+            diags.append(Diagnostic("info", "dropped_converted_unit",
+                                    f"The user said the amount in '{p.unit}' but the model converted the number; unit dropped.", p.raw))
+            p = dataclasses.replace(p, unit=None)
+        if p.unit and _bare_number_without_unit(p, said):
+            known = {str(n.unit).lower() for n in graph.nodes.values() if n.unit}
+            if str(p.unit).lower() not in known:
+                diags.append(Diagnostic("info", "dropped_guessed_unit", f"Unit '{p.unit}' was never said by the user; dropped.", p.raw))
+                p = dataclasses.replace(p, unit=None)
         # a constraint without its comparator: take it from what the user wrote
         if p.kind == Kind.CONSTRAINT and p.op in (Op.ADD, Op.REVISE, Op.CORRECT, Op.HYPOTHESIZE):
             comp, bound = p.comparator, p.bound
@@ -51,6 +96,23 @@ def repair(props: list[Proposal], user_text: str, graph, diags: list[Diagnostic]
                                         f"Constraint completed from the user's words: {comp} {bound}.", p.raw))
                 p = dataclasses.replace(p, comparator=comp, bound=bound)
         out.append(p)
+
+    # restating what is already tracked (even as "CONTRADICT") is not news: drop it
+    kept: list[Proposal] = []
+    for p in out:
+        dup = None
+        if p.kind == Kind.CONSTRAINT and p.op in (Op.ADD, Op.CONTRADICT, Op.REVISE, Op.CORRECT) and p.bound is not None:
+            for n in graph.nodes.values():
+                if (n.kind == Kind.CONSTRAINT and n.status.value.upper() in ("ACTIVE",) and n.comparator == p.comparator
+                        and n.bound == p.bound and norm(n.attribute) == norm(p.attribute)
+                        and (not p.target or p.target == n.id) and norm(n.scope) == norm(p.scope)):
+                    dup = n
+                    break
+        if dup is not None:
+            diags.append(Diagnostic("info", "repaired_restatement", f"{p.op.value} restated {dup.id} unchanged; ignored.", p.raw))
+            continue
+        kept.append(p)
+    out = kept
 
     # "retract the old value, add the new one" for the same thing is one revision
     merged: list[Proposal] = []

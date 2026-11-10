@@ -54,18 +54,42 @@ Rules:
 - Never invent a target: "the cheaper one" or "that one" are copied as the value; the engine resolves or asks.
 - No commentary, JSON only.
 
+Definitions that matter:
+- Use a unit ONLY if the user said one in this conversation. Otherwise leave "unit" out. Never guess a currency.
+- "I like / love / prefer X" and "I don't like / hate / avoid X" are PREFER (polarity positive / negative), never a FACT
+  about a named item. Do not invent facts the user did not state.
+- Asking for suggestions or information ("suggest some", "tell me about X") changes no state: output {"operations": []}.
+- A LIMIT the user sets on what they are buying or doing ("my budget is N", "under N", "at most N") is a CONSTRAINT.
+  Only change a limit when the user is talking about the limit itself ("my budget", "make it N").
+- The price or size of one specific named item ("the X costs N", "I want X for N") is a FACT about that item
+  (subject = the item). It is NOT a change to the limit.
+- A need or requirement ("I want one with Y", "it is for Z") is a FACT whose attribute names the need; give each
+  need its own attribute (e.g. "needs Y", value "yes"). It is NOT a DECISION.
+- A DECISION is only a choice between named options: option = value, group = what is being chosen.
+  "how about X" -> CONSIDERED. "I want to buy X" or "let's get X" -> SELECTED, plus a FACT for any price stated.
+  "I prefer X" for a named option -> PROPOSED.
+
 Examples (placeholders only; apply the same pattern to any subject):
 State: (empty)
-User: I need a widget for under 500 dollars.
-{"operations": [{"op": "ADD", "kind": "CONSTRAINT", "subject": "widget", "attribute": "price", "comparator": "<", "bound": 500, "unit": "dollars", "alias": "budget"}]}
+User: I need a widget under 500 dollars for use at home.
+{"operations": [{"op": "ADD", "kind": "CONSTRAINT", "subject": "widget", "attribute": "price", "comparator": "<", "bound": 500, "unit": "dollars", "alias": "budget"}, {"op": "ADD", "kind": "FACT", "subject": "widget", "attribute": "needs use at home", "value": "yes"}]}
 State: [C1] budget < 500 dollars
-User: Actually make the budget 800.
-{"operations": [{"op": "REVISE", "kind": "CONSTRAINT", "target": "C1", "attribute": "price", "comparator": "<", "bound": 800, "unit": "dollars", "alias": "budget"}]}
-State: [C1] budget < 800 dollars
+User: I also want one with Y.
+{"operations": [{"op": "ADD", "kind": "FACT", "subject": "widget", "attribute": "needs Y", "value": "yes"}]}
+User: how about the Alpha model?
+{"operations": [{"op": "ADD", "kind": "DECISION", "attribute": "widget", "value": "Alpha", "stage": "CONSIDERED", "group": "widget"}]}
+User: I want to buy the Alpha for 800 dollars.
+{"operations": [{"op": "DECIDE", "kind": "DECISION", "attribute": "widget", "value": "Alpha", "stage": "SELECTED", "group": "widget"}, {"op": "ADD", "kind": "FACT", "subject": "Alpha", "attribute": "price", "value": 800, "unit": "dollars"}]}
+User: I prefer buying the Beta, around 700.
+{"operations": [{"op": "ADD", "kind": "DECISION", "attribute": "widget", "value": "Beta", "stage": "PROPOSED", "group": "widget"}, {"op": "ADD", "kind": "FACT", "subject": "Beta", "attribute": "price", "value": 700, "certainty": 0.7}]}
+User: Actually my budget is 900.
+{"operations": [{"op": "REVISE", "kind": "CONSTRAINT", "target": "C1", "attribute": "price", "comparator": "<", "bound": 900, "unit": "dollars"}]}
 User: Maybe 600?
 {"operations": [{"op": "REVISE", "kind": "CONSTRAINT", "target": "C1", "attribute": "price", "comparator": "<", "bound": 600, "unit": "dollars", "certainty": 0.4}]}
 User: I like light ones.
 {"operations": [{"op": "PREFER", "value": "light weight", "polarity": "positive", "preference_type": "explicit", "priority": "medium"}]}
+User: I don't like Z.
+{"operations": [{"op": "PREFER", "value": "Z", "polarity": "negative", "preference_type": "explicit", "priority": "medium"}]}
 User: Thanks, that helps.
 {"operations": []}
 """

@@ -21,7 +21,7 @@ from .schema import parse_operations
 from .repair import repair
 from .verifier import NullVerifier, decide_act, sentence_of
 from .types import (Diagnostic, Kind, Node, Op, Proposal, SELECTED_STAGES, Stage, Status,
-                    Version, jsonable, norm, same_entity, same_value, to_number)
+                    Version, fmt_num, jsonable, norm, same_entity, same_value, to_number)
 
 CORRECTION_CUES = re.compile(
     r"\b(actually|i meant|i mean|sorry|my bad|my mistake|wrong|mistake|typo|correction|"
@@ -118,7 +118,7 @@ class DarcEngine:
             props, diags = [], [Diagnostic("info", "no_operations", "Model proposed no state changes.")]
         else:
             props, diags = parse_operations(raw)
-            props = repair(props, user_text, g, diags)
+            props = repair(props, user_text, g, diags, [u for u, _ in self.chat])
         self._cur = tr
         self._act_cache = {}
         tr.diagnostics.extend(diags)
@@ -130,6 +130,7 @@ class DarcEngine:
             except Exception as exc:
                 tr.errors.append(f"apply_error: {type(exc).__name__}: {exc} for {p.op.value} {p.attribute}")
 
+        self._check_number_format(user_text, tr)
         self._retire_adopted_hypotheticals(tr)
         try:
             self._semantic_checks(tr)
@@ -153,11 +154,28 @@ class DarcEngine:
         self.chat.append((user_text, tr.reply))
         return tr
 
+    _BAD_NUMBER = re.compile(r"(?<![\d,.])\d{1,3}(?:,\d{3})*,\d{1,2}(?![\d,])")
+
+    def _check_number_format(self, text: str, tr) -> None:
+        """'300,00' is neither 30000 nor 300000 under any grouping convention: do not guess, ask."""
+        for m in self._BAD_NUMBER.finditer(text or ""):
+            self._ask(tr, "number_format", f'You wrote "{m.group(0)}". Did you mean {m.group(0).replace(",", "")}0 or {m.group(0).replace(",", "")}00, '
+                                           f'or something else?')
+            break
+
     def _retire_adopted_hypotheticals(self, tr) -> None:
         """A what-if whose value has since been committed on the same item is finished: retire it."""
         g = self.g
         for h in list(g.nodes.values()):
             if h.status != Status.HYPOTHETICAL:
+                continue
+            if h.kind == Kind.DECISION:
+                for n in g.nodes.values():
+                    if n is not h and n.kind == Kind.DECISION and n.status == Status.ACTIVE \
+                            and norm(n.value) == norm(h.value) and norm(n.attribute) == norm(h.attribute):
+                        h.status = Status.RETRACTED
+                        tr.diagnostics.append(Diagnostic("info", "hypothetical_adopted", f"{h.id} is now {n.id}; the what-if is closed."))
+                        break
                 continue
             hv = to_number(h.bound if h.kind == Kind.CONSTRAINT else h.value)
             if hv is None:
@@ -532,7 +550,7 @@ class DarcEngine:
         self._link_deps(e, p, tr)
 
     def _val(self, n: Node) -> str:
-        return f"{n.bound:g} ({n.comparator})" if n.kind == Kind.CONSTRAINT else f"{n.value}{(' ' + n.unit) if n.unit else ''}"
+        return f"{fmt_num(n.bound)} ({n.comparator})" if n.kind == Kind.CONSTRAINT else f"{n.value}{(' ' + n.unit) if n.unit else ''}"
 
     def _confirm_fact(self, e: Node, disputed: list[Node], p: Proposal, text: str, tr: TurnTrace) -> None:
         g = self.g
@@ -767,16 +785,20 @@ class DarcEngine:
                       and not any(x.relation == "conflicts_with" and {x.src, x.dst} == {nid, oid} for x in g.edges)]
             others.sort(key=lambda t: -len(tokens(t[1]) & tn))
             for oid, osent in others[:6]:
+                # a real incompatibility holds in both directions; a one-way "contradiction" is usually noise
                 pairs.append((osent, live[nid]))
+                pairs.append((live[nid], osent))
                 meta.append((nid, oid))
         if pairs:
             res = self.verifier.relations(pairs)
-            for (nid, oid), (prem, hyp), r in zip(meta, pairs, res):
-                if not r:
+            for k, (nid, oid) in enumerate(meta):
+                (prem, hyp), r, r2 = pairs[2 * k], res[2 * k], res[2 * k + 1]
+                if not r or not r2:
                     continue
                 tr.verifier.append({"task": "conflict", "a": oid, "b": nid, "premise": prem, "hypothesis": hyp,
-                                    "scores": {k: round(v, 3) for k, v in r.items()}})
-                if r["contradiction"] >= CONFLICT_TAU:
+                                    "scores": {k2: round(v, 3) for k2, v in r.items()},
+                                    "reverse": {k2: round(v, 3) for k2, v in r2.items()}})
+                if min(r["contradiction"], r2["contradiction"]) >= CONFLICT_TAU:
                     ok, _ = g.add_edge(oid, nid, "conflicts_with", f"NLI contradiction {r['contradiction']:.2f}")
                     if ok:
                         g.log("LINK", nid, None, f"{nid} conflicts with {oid}", f"verifier: contradiction {r['contradiction']:.2f}", "verifier")
@@ -935,7 +957,7 @@ class DarcEngine:
                 if n.kind == Kind.CONSTRAINT and n.id in f["constraints"]:
                     i = f["constraints"][n.id]
                     if i["total"] is not None:
-                        tags.append(f"current total {i['total']:g}")
+                        tags.append(f"current total {fmt_num(i['total'])}")
                 lines.append(f"- [{n.id}] {n.label}" + (f"  <{', '.join(tags)}>" if tags else ""))
         hyp = [n for n in g.nodes.values() if n.status == Status.HYPOTHETICAL]
         if hyp:
