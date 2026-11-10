@@ -128,6 +128,10 @@ def parse_operations(raw: Any) -> tuple[list[Proposal], list[Diagnostic]]:
             diags.append(Diagnostic("info", "op_alias", f"Operation '{op_raw}' mapped to {op.value}.", item))
 
         kind_raw = str(_first(item, ("kind", "node_type", "category", "role")) or "").strip().upper()
+        if kind_raw in ("PREFER", "PREFERENCE", "LIKE", "DISLIKE", "PREFERENCES") and op != Op.PREFER:
+            diags.append(Diagnostic("info", "kind_is_preference", f"'{kind_raw}' is a preference; op set to PREFER.", item))
+            op = Op.PREFER
+            kind_raw = "FACT"
         kind = KIND_ALIASES.get(kind_raw)
         if kind is None:
             if kind_raw:

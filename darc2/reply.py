@@ -110,9 +110,18 @@ def _verify_with_nli(engine, tr, text: str) -> list[str]:
     live = engine._live_sentences()
     if not live:
         return []
+    # a sentence about a what-if value is not a claim about committed state, so it is not tested against it
+    hypo = set()
+    for n in engine.g.nodes.values():
+        if n.status == Status.HYPOTHETICAL:
+            x = to_number(n.bound if n.kind == Kind.CONSTRAINT else n.value)
+            if x is not None:
+                hypo.add(x)
     pairs, meta = [], []
     for sent in split_sentences(text):
         if sent.endswith("?"):
+            continue
+        if hypo and hypo & {to_number(m.replace(",", "")) for m in re.findall(r"\d[\d,]*(?:\.\d+)?", sent)}:
             continue
         st = tokens(sent)
         ranked = sorted(live, key=lambda t: -len(tokens(t[1]) & st))
@@ -161,6 +170,16 @@ def check_reply(engine, tr, text: str) -> dict:
     lowered = text.lower()
     if tr.clarifications and "?" not in text:
         issues.append("did not ask the clarifying question")
+    elif tr.clarifications:
+        # the question has to be about what is unclear, not a generic follow-up
+        template_words = {"firm", "change", "still", "just", "thinking", "nothing", "been", "changed", "yet", "about"}
+        topic = set()
+        for c in tr.clarifications:
+            topic |= tokens(c if isinstance(c, str) else str(c.get("text", c)))
+        topic -= template_words
+        qs = [x for x in re.split(r"(?<=[.!?])\s+", text) if x.strip().endswith("?")]
+        if topic and qs and not any(tokens(q) & topic for q in qs):
+            issues.append("asked a generic question instead of the clarifying one")
     # A reply must engage with what the engine says changed. "Engage" is tested against the state's own words
     # (the affected item's attribute / value tokens), never against a hand-written keyword list.
     said = tokens(text)

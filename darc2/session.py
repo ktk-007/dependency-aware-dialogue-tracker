@@ -34,7 +34,7 @@ Rules for using it:
 - Quote tracked values exactly. Never use a value marked as replaced; if you mention a change, give the new value.
 - Preferences are soft guidance for personalising or ranking. Never present them as facts or as requirements.
 - Items marked HYPOTHETICAL are what-ifs, not decisions. Do not describe them as done.
-- Anything listed under REQUIRED must appear in your reply, in your own natural words.
+- Anything listed under REQUIRED must appear in your reply, in your own natural words. Paraphrase it. Never copy the wording of the state notes (for example 'Preview only'), and never show ids such as F1 or C2.
 - Be brief unless the user asks for depth. No lists of internal ids."""
 
 OFFLINE_NOTICE = ("(No language model is attached, so I can only track state right now. "

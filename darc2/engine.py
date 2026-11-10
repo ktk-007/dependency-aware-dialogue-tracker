@@ -18,6 +18,7 @@ from typing import Any, Optional
 from .graph import DependencyGraph, ckey
 from .prefs import PreferenceStore
 from .schema import parse_operations
+from .repair import repair
 from .verifier import NullVerifier, decide_act, sentence_of
 from .types import (Diagnostic, Kind, Node, Op, Proposal, SELECTED_STAGES, Stage, Status,
                     Version, jsonable, norm, same_entity, same_value, to_number)
@@ -117,6 +118,7 @@ class DarcEngine:
             props, diags = [], [Diagnostic("info", "no_operations", "Model proposed no state changes.")]
         else:
             props, diags = parse_operations(raw)
+            props = repair(props, user_text, g, diags)
         self._cur = tr
         self._act_cache = {}
         tr.diagnostics.extend(diags)
@@ -128,6 +130,7 @@ class DarcEngine:
             except Exception as exc:
                 tr.errors.append(f"apply_error: {type(exc).__name__}: {exc} for {p.op.value} {p.attribute}")
 
+        self._retire_adopted_hypotheticals(tr)
         try:
             self._semantic_checks(tr)
         except Exception as exc:                       # a verifier failure must be visible, not fatal
@@ -149,6 +152,26 @@ class DarcEngine:
         self.traces.append(tr)
         self.chat.append((user_text, tr.reply))
         return tr
+
+    def _retire_adopted_hypotheticals(self, tr) -> None:
+        """A what-if whose value has since been committed on the same item is finished: retire it."""
+        g = self.g
+        for h in list(g.nodes.values()):
+            if h.status != Status.HYPOTHETICAL:
+                continue
+            hv = to_number(h.bound if h.kind == Kind.CONSTRAINT else h.value)
+            if hv is None:
+                continue
+            for n in g.nodes.values():
+                if n is h or n.status != Status.ACTIVE or n.kind != h.kind:
+                    continue
+                nv = to_number(n.bound if n.kind == Kind.CONSTRAINT else n.value)
+                same_item = norm(n.attribute) == norm(h.attribute) or (n.alias and norm(n.alias) == norm(h.alias or h.attribute))
+                if nv == hv and same_item:
+                    h.status = Status.RETRACTED
+                    tr.diagnostics.append(Diagnostic("info", "hypothetical_adopted",
+                                                     f"{h.id} was committed as {n.id}; the what-if is closed."))
+                    break
 
     # ================================================================ validation
     def _validate(self, p: Proposal) -> Optional[tuple[str, str]]:
