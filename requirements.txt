@@ -2,5 +2,3 @@
 # verifier (DeBERTa):
 torch>=2.1.0
 transformers>=4.40.0
-# Streamlit demo (legacy):
-# streamlit>=1.38.0

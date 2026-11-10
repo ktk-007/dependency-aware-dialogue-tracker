@@ -41,20 +41,20 @@ The product is a normal chat bot with a DARC layer behind it. The engine is plai
 ```bash
 python -m darc2.server                         # auto-detects Ollama; otherwise offline (state tracking only)
 # open http://127.0.0.1:8000
-python -m unittest discover -s tests -t . -v   # 48 tests, includes a guard against domain words in darc2/
+python -m unittest discover -s tests -t . -v   # 60+ tests, includes a guard against domain words in darc2/
 ```
 
 Real language model (needed for open-ended chat; the offline mode cannot chat, it only tracks state):
 
 ```bash
-ollama pull qwen2.5:3b
-python -m darc2.server --backend ollama --model qwen2.5:3b
+ollama pull qwen2.5:7b
+python -m darc2.server --backend ollama --model qwen2.5:7b
 ```
 
 DeBERTa verifier (acts, conflicts, reply check). Needs `pip install torch transformers`:
 
 ```bash
-python -m darc2.server --backend ollama --model qwen2.5:3b --verifier nli
+python -m darc2.server --backend ollama --model qwen2.5:7b --verifier nli
 python -m eval.verifier_eval --nli                 # measure zero-shot DeBERTa on 40 hand-written cases
 python -m train.train_acts --out runs/acts         # optional fine-tune of microsoft/deberta-v3-base
 python -m darc2.server --verifier nli --act-model runs/acts
@@ -69,7 +69,6 @@ chat = wrap(my_chat_fn)            # my_chat_fn(messages) -> str ; returns the s
 HTTP form: `POST /api/plugin/observe` and `/api/plugin/guard`.
 
 The UI: chat with inline tags, and a right panel with Graph (free-drag workspace), State, Preferences, History, Analysis.
-`app.py` (Streamlit) is the older demo and is kept only for reference.
 
 ## What the evidence does and does not show
 
@@ -84,7 +83,7 @@ The UI: chat with inline tags, and a right panel with Graph (free-drag workspace
     That is a capability comparison, not a language-understanding comparison.
   * The claim that matters for the presentation, *"better than existing approaches at consistency"*, needs the Qwen/Ollama
     run on your machine. Run `python -m eval.run_eval --backend ollama` and report those numbers, including failures.
-  * Extraction quality of a 1.5B to 3B model is the expected bottleneck. The trace inspector shows exactly where.
+  * Extraction quality of a small model is the expected bottleneck (3B was not enough; 7B works). The trace inspector shows exactly where.
 
 
 ## Live test on a real model (Qwen 2.5 7B via Ollama + DeBERTa-v3, RTX 4050 6 GB)
@@ -126,7 +125,6 @@ train/             act-head fine-tuning
 darc2/backends.py  offline heuristic, Ollama, Hugging Face, scripted (tests)
 eval/              scenario generator, baselines, runner
 tests/             regression + trace tests
-app.py             Streamlit demo
 ```
 
 
