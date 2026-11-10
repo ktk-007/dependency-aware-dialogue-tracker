@@ -36,6 +36,10 @@ def make_backend(kind: str):
 
 
 def main(argv=None) -> dict:
+    try:                                   # the report uses arrows; Windows consoles default to cp1252
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:                      # noqa: BLE001
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=40, help="scenarios per family")
     ap.add_argument("--seed", type=int, default=7)
