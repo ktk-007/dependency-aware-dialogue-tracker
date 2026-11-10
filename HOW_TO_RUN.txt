@@ -1,0 +1,36 @@
+DARC - how to run
+=================
+
+Needs: Python, Ollama running (it sits in the system tray), and the model
+qwen2.5:7b pulled once with:   ollama pull qwen2.5:7b
+
+Easy way
+--------
+Double-click run.bat. It starts the server and opens the browser.
+
+Command way
+-----------
+Open PowerShell and run:
+
+    cd C:\Projects\DARC
+    python -m darc2.server --backend ollama --model qwen2.5:7b --verifier nli
+
+Then open http://127.0.0.1:8000 in your browser.
+Stop the server with Ctrl+C in that window.
+
+Using it
+--------
+- Left sidebar, top: "Recorded demos" (laptop, car, phone stress test).
+  They open instantly and are read-only. Use these for the presentation.
+- Click "New Conversation" to chat live with the model.
+- The first live reply takes about a minute (models loading); after that,
+  each reply takes about 10 to 25 seconds.
+
+Without the models (state tracking only, no chat)
+-------------------------------------------------
+    python -m darc2.server
+The recorded demos still work in this mode.
+
+Tests
+-----
+    python -m unittest discover -s tests -t .
