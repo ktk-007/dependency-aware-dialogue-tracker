@@ -77,6 +77,9 @@ mark.t-decision,mark.t-adopted{box-shadow:inset 0 -2px 0 var(--ok);background:va
 mark.t-hypothetical{box-shadow:inset 0 -2px 0 var(--viol);background:var(--viol-soft)}
 mark[class*=t-preference]{box-shadow:inset 0 -2px 0 var(--pink);background:var(--pink-soft)}
 mark .mk{font-size:9.5px;font-weight:700;text-transform:uppercase;margin-left:4px;vertical-align:super;opacity:.85}
+.trk{margin-top:9px;padding-top:6px;border-top:1px solid var(--line);font-size:11px;line-height:1.5;color:var(--mut);opacity:.78}
+.trkh{text-transform:uppercase;letter-spacing:.06em;font-size:9.5px;font-weight:700;margin-right:4px}
+.tg{white-space:normal}.tg.t-revised,.tg.t-corrected{color:var(--warn)}.tg.t-contradiction,.tg.t-violated,.tg.t-stale,.tg.t-retracted{color:var(--bad)}.tg.t-decision,.tg.t-adopted,.tg.t-confirmed,.tg.t-resolved{color:var(--ok)}.tg.t-ambiguous{color:var(--warn)}.tg.t-hypothetical,.tg.t-displaced{color:var(--viol)}.tg[class*=t-preference]{color:var(--pink)}
 .ask{margin-top:8px;padding:8px 10px;border-radius:9px;background:var(--warn-soft);color:var(--text);border:1px solid var(--warn);font-size:13px}
 .ask b{color:var(--warn)}
 .src{font-size:10.5px;color:var(--mut);margin-top:6px}
@@ -239,20 +242,27 @@ function highlight(text,tags){
   for(const s of spans){out+=esc(text.slice(p,s.s))+`<mark class="${tcls(s.t.type)}" title="${esc(s.t.detail)}">${esc(text.slice(s.s,s.e))}<span class="mk">${esc(s.t.type)}</span></mark>`;p=s.e}
   return out+esc(text.slice(p));
 }
+function trackLine(tags){
+  const seen=new Set();const out=[];
+  (tags||[]).forEach(t=>{const k=t.type+"|"+t.label+"|"+t.detail;if(seen.has(k))return;seen.add(k);
+    out.push(`<span class="tg ${tcls(t.type)}" title="${esc(t.detail)}">${esc(t.type)}${t.label?": "+esc(String(t.label).slice(0,48)):""}</span>`)});
+  return out.join(" · ");
+}
 function renderMsgs(){
   const m=S.d.messages;
-  if(!m.length&&!S.busy){$("#msgs").innerHTML=`<div class="empty">Chat normally. DARC works in the background and the tags and graph show how each message was understood.<br><br>Try a scenario from the sidebar, or type your own.</div>`;return}
-  let h="";
+  if(!m.length&&!S.busy){$("#msgs").innerHTML=`<div class="empty">Chat normally. DARC works in the background; a small note under each reply shows what it tracked.<br><br>Try a scenario from the sidebar, or type your own.</div>`;return}
+  let h="",prevTags=[];
   for(const x of m){
     if(x.role==="user"){
-      const seen=new Set();const chips=(x.tags||[]).filter(t=>{const k=t.type+"|"+t.node+"|"+t.detail;if(seen.has(k))return false;seen.add(k);return true})
-        .map(t=>`<span class="chip ${tcls(t.type)}" title="${esc(t.detail)}">${esc(t.type)}${t.node&&!/^[A-Z]\d+$/.test(t.label||"")&&t.label?": "+esc(String(t.label).slice(0,34)):""}</span>`).join("");
-      h+=`<div class="m u"><div class="av">You</div><div class="bub">${highlight(x.text,x.tags)}${chips?`<div class="chips">${chips}</div>`:""}</div></div>`;
+      prevTags=x.tags||[];
+      h+=`<div class="m u"><div class="av">You</div><div class="bub">${highlight(x.text,x.tags)}</div></div>`;
     }else{
-      const asks=(x.asks||[]).map(a=>`<div class="ask"><b>Needs your input</b> · ${esc(a.text)}</div>`).join("");
-      const bad=x.check&&!x.check.ok?` · check: ${esc(x.check.issues.join("; "))}`:"";
+      const track=trackLine(prevTags);
+      const asks=(x.asks||[]).map(a=>`<span class="tg t-ambiguous">asked: ${esc(a.text)}</span>`).join(" · ");
+      const bad=x.check&&!x.check.ok?` · reply check: ${esc(x.check.issues.join("; "))}`:"";
       const cmp=x.baseline?`<div class="cmp"><b>Plain bot, no DARC:</b> ${esc(x.baseline)}</div>`:"";
-      h+=`<div class="m"><div class="av">AI</div><div class="bub">${esc(x.text).replace(/\n/g,"<br>")}${asks}<div class="src">${esc(x.source)} · ${x.seconds}s${bad}</div>${cmp}</div></div>`;
+      const foot=[track,asks].filter(Boolean).join(" · ");
+      h+=`<div class="m"><div class="av">AI</div><div class="bub">${esc(x.text).replace(/\n/g,"<br>")}${foot?`<div class="trk"><span class="trkh">tracked</span> ${foot}</div>`:""}<div class="src">${esc(x.source)} · ${x.seconds}s${bad}</div>${cmp}</div></div>`;
     }
   }
   if(S.busy)h+=`<div class="m"><div class="av">AI</div><div class="bub"><span class="typing"><i></i><i></i><i></i></span></div></div>`;
