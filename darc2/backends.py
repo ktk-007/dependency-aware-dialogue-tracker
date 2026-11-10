@@ -52,7 +52,23 @@ Rules:
 - Use target ids from the current state when updating. Do not re-add unchanged state.
 - If nothing changes, output {"operations": []}.
 - Never invent a target: "the cheaper one" or "that one" are copied as the value; the engine resolves or asks.
-- No commentary, JSON only."""
+- No commentary, JSON only.
+
+Examples (placeholders only; apply the same pattern to any subject):
+State: (empty)
+User: I need a widget for under 500 dollars.
+{"operations": [{"op": "ADD", "kind": "CONSTRAINT", "subject": "widget", "attribute": "price", "comparator": "<", "bound": 500, "unit": "dollars", "alias": "budget"}]}
+State: [C1] budget < 500 dollars
+User: Actually make the budget 800.
+{"operations": [{"op": "REVISE", "kind": "CONSTRAINT", "target": "C1", "attribute": "price", "comparator": "<", "bound": 800, "unit": "dollars", "alias": "budget"}]}
+State: [C1] budget < 800 dollars
+User: Maybe 600?
+{"operations": [{"op": "REVISE", "kind": "CONSTRAINT", "target": "C1", "attribute": "price", "comparator": "<", "bound": 600, "unit": "dollars", "certainty": 0.4}]}
+User: I like light ones.
+{"operations": [{"op": "PREFER", "value": "light weight", "polarity": "positive", "preference_type": "explicit", "priority": "medium"}]}
+User: Thanks, that helps.
+{"operations": []}
+"""
 
 REPLY_PROMPT = """You are the assistant in a conversation. Reply naturally and briefly to the user.
 You are given the committed state (authoritative) and what just changed. Rules:
@@ -167,6 +183,14 @@ class LLMExtractor:
         return self.llm.chat(_build_messages(user_text, state_text, chat), json_mode=True, max_tokens=500)
 
 
+def broken_flag(raw: str) -> bool:
+    """True when a proposal string carries no operations."""
+    try:
+        return not json.loads(raw).get("operations")
+    except Exception:
+        return True
+
+
 class HybridExtractor:
     """Model first; if its output cannot be parsed at all (small models do this), fall back to the offline cue
     extractor for that turn. The fallback is recorded in the trace, never hidden."""
@@ -180,18 +204,28 @@ class HybridExtractor:
         if hasattr(self.fallback, "bind"):
             self.fallback.bind(engine)
 
+    @staticmethod
+    def _worth_a_second_look(text: str) -> bool:
+        """An empty answer is suspicious when the message carries a number or a preference cue."""
+        return bool(re.search(r"\d|\b(?:like|love|prefer|hate|dislike|avoid|want|need|maybe|actually|instead)\b", text, re.I))
+
     def propose(self, user_text, state_text, chat=None):
         from .schema import parse_operations
         try:
             raw = self.primary.propose(user_text, state_text, chat)
             props, diags = parse_operations(raw)
-            if props or not any(d.code in ("unparseable_output", "no_operations_key", "bad_shape") for d in diags):
+            broken = any(d.code in ("unparseable_output", "no_operations_key", "bad_shape") for d in diags)
+            if props or (not broken and not self._worth_a_second_look(user_text)):
                 self.last = "primary"
                 return raw
         except Exception:
             pass
-        self.last = "fallback"
-        return self.fallback.propose(user_text, state_text, chat)
+        alt = self.fallback.propose(user_text, state_text, chat)
+        if not broken_flag(alt):
+            self.last = "fallback"
+            return alt
+        self.last = "primary"
+        return raw if "raw" in locals() else alt
 
 
 # --------------------------------------------------------------------------- offline heuristic
