@@ -93,15 +93,26 @@ _GENERAL_PLAN_CUES_RE = re.compile(
     r"home\s+office|desk|chair|monitor|fitness|gym|workout)\b",
     re.IGNORECASE,
 )
+_OPEN_GENERAL_KNOWLEDGE_RE = re.compile(
+    r"^\s*(?:what\s+(?:is|are|does|do)\s+|how\s+(?:does|do|can|to)\s+|why\s+(?:is|are|does|do)\s+|"
+    r"explain\s+|define\s+|who\s+(?:is|was|won)\s+|when\s+(?:was|did)\s+|can\s+you\s+(?:explain|tell\s+me\s+(?:what|about|how|why))\s+)",
+    re.IGNORECASE,
+)
+_PLAN_CONTINUATION_RE = re.compile(
+    r"\b(budget|options?|plan|my\s+(?:trip|laptop|setup|requirements?|shortlist|preferences?)|left|remaining|fit|"
+    r"original|previous|initial|history|still\s+works|still\s+prefer|price|cost|spend|affordable|which\s+one)\b",
+    re.IGNORECASE,
+)
 
 
 def _detect_active_domain(
     user_text: str,
     graph: DependencyGraph,
     added_or_revised_slots: dict[str, Any],
+    has_pending_offer: bool = False,
 ) -> str:
-    """Determine the active conversational domain for the current turn, honoring mid-session topic switches."""
-    # 1. Explicit cues in current user turn take highest priority (enables clean topic switching, CI-02/CI-03/CI-14)
+    """Determine the active conversational domain for the current turn, honoring mid-session topic switches & general Q&A isolation."""
+    # 1. Explicit cues in current user turn take highest priority (enables clean topic switching, CI-02/CI-03/ARCH-02)
     if _TRAVEL_CUES_RE.search(user_text) or any(k in added_or_revised_slots for k in ("month", "location", "stars", "guests")):
         return "travel"
     if _DINING_CUES_RE.search(user_text) or any(k in added_or_revised_slots for k in ("cuisine", "diet")):
@@ -117,6 +128,15 @@ def _detect_active_domain(
     ):
         return "laptop"
 
+    # 1b. Ordinary open-ended general question without plan/domain cues -> isolate into 'general' (ARCH-01, ARCH-13)
+    if (
+        not added_or_revised_slots
+        and _OPEN_GENERAL_KNOWLEDGE_RE.search(user_text)
+        and not _PLAN_CONTINUATION_RE.search(user_text)
+        and not has_pending_offer
+    ):
+        return "general"
+
     # 2. Check itemized expense breakdown in the graph
     bd = compute_budget_breakdown(graph)
     if bd and bd["items"]:
@@ -127,7 +147,6 @@ def _detect_active_domain(
     # 3. Check most recently active assumptions in graph
     slots = _slot_map(graph)
     if "month" in slots or "location" in slots:
-        # Check if month/location was added more recently than laptop slots
         last_domain = getattr(graph, "active_domain", None)
         if last_domain in ("travel", "dining", "general_planning"):
             return last_domain
@@ -171,6 +190,23 @@ def _answer_general_question(user_text: str, slots: dict[str, Any], domain: str 
         return (
             "RAM (Random Access Memory) holds the active data and applications your system is currently running. "
             "Having 16GB or more allows you to run IDEs, containers, browser tabs, and datasets simultaneously without slowdowns."
+        )
+    if re.search(r"\b16gb\s+(?:ram\s+)?(?:is\s+)?enough\b|\benough\s+for\s+(?:machine\s+learning|ml|dl)\b", text_l):
+        return (
+            "16GB RAM is comfortable for data preprocessing, tabular ML (e.g., scikit-learn, XGBoost), "
+            "and running smaller local models or cloud-based notebooks. However, for training medium to large "
+            "deep learning architectures locally, GPU VRAM (at least 8GB–12GB VRAM) and 32GB system RAM are recommended."
+        )
+    if re.search(r"\bwhat\s+(?:is|does)\s+tdp\b", text_l):
+        return (
+            "TDP (Thermal Design Power) measures the maximum amount of heat a CPU or GPU generates under heavy load, "
+            "expressed in watts. A higher TDP allows sustained peak performance for gaming or compiling, while a lower "
+            "TDP extends battery life and keeps the chassis cooler and quieter."
+        )
+    if re.search(r"\bwhat\s+(?:is|does)\s+nvme\b", text_l):
+        return (
+            "NVMe (Non-Volatile Memory Express) is a high-speed storage protocol that connects solid-state drives (SSDs) "
+            "directly via PCIe lanes, delivering read and write speeds multiple times faster than traditional SATA drives."
         )
     if re.search(r"\bbest\s+time\b.*\bthailand\b|\bwhen\s+to\s+visit\s+thailand\b", text_l):
         return (
@@ -233,6 +269,187 @@ def _next_guided_question(slots: dict[str, Any], recent_questions: list[str], do
     return candidates[-1]
 
 
+_AFFIRMATIVE_CUE_RE = re.compile(
+    r"\b(yes|yeah|yep|sure|please\s+do|go\s+ahead|that\s+would\s+help|that'?d\s+help|sounds\s+good|"
+    r"definitely|of\s+course|absolutely|proceed|do\s+it|ok|okay)\b",
+    re.IGNORECASE,
+)
+_NEGATIVE_CUE_RE = re.compile(
+    r"\b(no|nope|nah|no\s+thanks|no\s+thank\s+you|don'?t|do\s+not|skip(?:\s+(?:that|it))?|"
+    r"not\s+now|not\s+right\s+now|pass|never\s+mind|rather\s+not|no\s+need)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_REPLY_RE = re.compile(
+    r"\b(maybe|perhaps|not\s+sure|depends|which\s+one|what\s+do\s+you\s+mean|either\s+one)\b",
+    re.IGNORECASE,
+)
+
+_OFFER_PATTERNS = [
+    (re.compile(r"\b(?:suggest|recommend)\s+(?:a\s+)?(?:balanced\s+)?(?:hardware\s+configuration|spec\s+target)\b", re.I), "suggest_hardware_configuration", "suggesting a hardware configuration"),
+    (re.compile(r"\bsuggest\s+(?:a\s+couple\s+of\s+)?concrete\s+laptop\s+categories\b", re.I), "suggest_laptop_categories", "suggesting laptop categories"),
+    (re.compile(r"\bbuilding\s+a\s+day-by-day\s+itinerary\b|\bday-by-day\s+itinerary\b", re.I), "build_travel_itinerary", "building a day-by-day itinerary"),
+    (re.compile(r"\ballocate\s+part\s+of\s+the\s+remaining\s+budget\b", re.I), "allocate_remaining_budget", "allocating the remaining budget"),
+    (re.compile(r"\boutline\s+what\s+different\s+price\s+tiers\s+offer\b", re.I), "outline_price_tiers", "outlining price tiers"),
+    (re.compile(r"\breduce\s+one\s+of\s+the\s+planned\s+expenses\b", re.I), "adjust_budget_expenses", "adjusting budget expenses"),
+    (re.compile(r"\bsummarize\s+your\s+current\s+plan\b", re.I), "summarize_plan", "summarizing your current plan"),
+    (re.compile(r"\blook\s+at\s+.*configurations\s+closer\s+to\s+your\s+budget\b", re.I), "explore_alternative_configurations", "exploring alternative configurations"),
+]
+_GENERAL_OFFER_SENTENCE_RE = re.compile(
+    r"(?:would\s+you\s+like(?:\s+me)?\s+to|shall\s+i|do\s+you\s+want\s+me\s+to|want\s+me\s+to|can\s+i\s+help\s+(?:you\s+)?)\s*([^?.!\n]{4,90})\?",
+    re.IGNORECASE,
+)
+
+
+def _detect_offer(text_or_question: str) -> dict[str, str] | None:
+    """Detect whether an assistant utterance or follow-up question makes an actionable offer."""
+    if not text_or_question or "?" not in text_or_question:
+        return None
+    for pat, action, desc in _OFFER_PATTERNS:
+        if pat.search(text_or_question):
+            return {"action": action, "description": desc, "question": text_or_question.strip()}
+    m = _GENERAL_OFFER_SENTENCE_RE.search(text_or_question)
+    if m:
+        phrase = re.sub(r"\s+", " ", m.group(1)).strip(" ,")
+        return {
+            "action": "execute_offered_action",
+            "description": phrase,
+            "question": m.group(0).strip(),
+        }
+    return None
+
+
+def _classify_offer_reply(
+    user_text: str,
+    pending_offers: list[dict[str, Any]],
+    added_or_revised_slots: dict[str, Any],
+    use_lm: bool = False,
+) -> str:
+    """Classify user response against pending offers: 'accept', 'decline', 'ambiguous', or 'unrelated'."""
+    u = user_text.strip()
+    if not u:
+        return "unrelated"
+    if _NEGATIVE_CUE_RE.search(u):
+        # Clear decline unless an explicit strong accept precedes something unrelated
+        return "decline"
+    if _AMBIGUOUS_REPLY_RE.search(u):
+        return "ambiguous"
+    if _AFFIRMATIVE_CUE_RE.search(u):
+        if len(pending_offers) > 1:
+            # Check if the reply uniquely identifies one of the pending offers
+            matches = [
+                o for o in pending_offers
+                if any(tok in u.lower() for tok in o.get("description", "").lower().split() if len(tok) >= 4)
+            ]
+            if len(matches) != 1:
+                return "ambiguous"
+        return "accept"
+    if use_lm and len(u.split()) <= 8 and "?" not in u and not added_or_revised_slots:
+        from app.qwen_extractor import classify_offer_reply_lm
+
+        verdict = classify_offer_reply_lm(pending_offers[-1].get("description", ""), u)
+        if verdict == "ACCEPT":
+            return "ambiguous" if len(pending_offers) > 1 else "accept"
+        if verdict == "DECLINE":
+            return "decline"
+        if verdict == "AMBIGUOUS":
+            return "ambiguous"
+    return "unrelated"
+
+
+def _fulfill_offer(
+    offer: dict[str, Any],
+    graph: DependencyGraph,
+    slots: dict[str, Any],
+    active_domain: str,
+    b_unit: str,
+    budget_breakdown: dict[str, Any] | None,
+) -> tuple[str, str, str]:
+    """Execute the accepted offer directly without asking permission again (Section 7, ARCH-04, ARCH-07)."""
+    action = offer["action"]
+    if action == "suggest_hardware_configuration":
+        p = slots.get("purpose", "general productivity and coursework")
+        p_str = ", ".join(p) if isinstance(p, list) else str(p)
+        b_val = slots.get("budget")
+        b_note = f" within your {_fmt_currency(b_val, b_unit)} budget" if b_val else ""
+        text = (
+            f"Here is a recommended balanced hardware configuration for {p_str}{b_note}: "
+            "1) Processor: Intel Core i5/i7 (13th/14th Gen or Core Ultra) or AMD Ryzen 5/7 (7000/8000 series); "
+            "2) RAM: 16GB dual-channel for smooth multitasking and coding; "
+            "3) Storage: 512GB to 1TB NVMe PCIe SSD; "
+            "4) Display: 14-inch to 15.6-inch Full HD / 2K IPS display with 300+ nits; and "
+            "5) Battery: 55Wh+ capacity for 7–9 hours of daily battery life."
+        )
+        follow_q = "Do you have any preferred brands or specific models you'd like to compare with these specs?"
+        return text, follow_q, DialogueAction.RECOMMEND.value
+
+    elif action == "build_travel_itinerary":
+        loc = slots.get("location", "your destination")
+        m = slots.get("month", "your trip")
+        text = (
+            f"Here is a suggested 4-day itinerary for {loc} in {m}: "
+            "Day 1: Arrival, neighborhood orientation, and scenic viewpoints; "
+            "Day 2: Primary cultural landmarks and historic temple/heritage visits; "
+            "Day 3: Outdoor day trip, national park, or coastal island excursion; "
+            "Day 4: Local food markets, shopping, and leisurely departure."
+        )
+        follow_q = "What pace or specific attractions would you like to swap in or emphasize?"
+        return text, follow_q, DialogueAction.RECOMMEND.value
+
+    elif action == "allocate_remaining_budget":
+        u = budget_breakdown["unit"] if budget_breakdown else b_unit
+        rem_str = _fmt_currency(budget_breakdown["remaining_budget"], u) if budget_breakdown else "your remaining funds"
+        text = (
+            f"For your remaining budget of {rem_str}, here is a balanced allocation: "
+            "50% for dining and local experiences, 30% for local transit and entrance fees, and 20% reserved as an unexpected expense buffer."
+        )
+        follow_q = "Which allocation category would you like to adjust first?"
+        return text, follow_q, DialogueAction.RECOMMEND.value
+
+    elif action == "suggest_laptop_categories":
+        text = (
+            "Here are the three main laptop categories to consider: "
+            "1) **Thin-and-Light Ultrabooks** for portability, long battery life, and coding; "
+            "2) **Mainstream Business & Performance laptops** with 16GB RAM for heavy multitasking and durability; and "
+            "3) **Gaming & Creator Workstations** with dedicated RTX graphics for 3D work, gaming, and local ML."
+        )
+        follow_q = "Which category aligns best with your main priorities?"
+        return text, follow_q, DialogueAction.RECOMMEND.value
+
+    elif action == "outline_price_tiers":
+        text = (
+            "Here is how price tiers break down: "
+            "1) Budget tier (around ₹40,000–₹55,000): reliable entry-level performance for web, office, and light programming; "
+            "2) Sweet-spot tier (around ₹55,000–₹80,000): fast 16GB RAM machines with durable build quality and long battery life; and "
+            "3) Premium tier (₹85,000+): dedicated RTX graphics or premium ultrabook displays for heavy compilation and creative workloads."
+        )
+        follow_q = "Which price range sounds most comfortable for you?"
+        return text, follow_q, DialogueAction.EXPLAIN.value
+
+    elif action == "adjust_budget_expenses":
+        u = budget_breakdown["unit"] if budget_breakdown else b_unit
+        over_str = _fmt_currency(budget_breakdown["over_budget_by"], u) if budget_breakdown else "the overrun"
+        text = (
+            f"To bring your plan within budget, you can either reduce one of the planned expenses by {over_str} "
+            f"or increase your total budget cap to cover all planned items."
+        )
+        follow_q = "Which expense or budget limit would you like to change?"
+        return text, follow_q, DialogueAction.EXPLAIN.value
+
+    elif action == "summarize_plan":
+        parts = []
+        for nid in graph.g.nodes:
+            nd = graph.node(nid)
+            if nd.status not in (Status.RETRACTED, Status.DISPUTED):
+                parts.append(f"{nd.label}: {nd.value}")
+        text = f"Here is your active plan summary: {'; '.join(parts) if parts else 'No active items recorded yet.'}."
+        follow_q = "What would you like to update or add next?"
+        return text, follow_q, DialogueAction.ANSWER.value
+
+    text = f"Completing {offer['description']} based on your active context."
+    follow_q = ""
+    return text, follow_q, DialogueAction.RECOMMEND.value
+
+
 def _assemble_generation_context(
     user_text: str,
     graph: DependencyGraph,
@@ -241,29 +458,31 @@ def _assemble_generation_context(
     plan: ResponsePlan,
     active_domain: str,
     budget_breakdown: dict[str, Any] | None,
+    accepted_offer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Assemble the grounded state, reasoning, and arithmetic context package supplied to Qwen LM."""
+    """Assemble the grounded state, reasoning, arithmetic, and commitment context package supplied to Qwen LM."""
     confirmed: list[str] = []
     preferences: list[str] = []
     withdrawn_or_disputed: list[str] = []
 
-    for nid in graph.g.nodes:
-        nd = graph.node(nid)
-        if nd.type == NodeType.ASSUMPTION:
-            if nd.status == Status.RETRACTED:
+    if active_domain != "general":
+        for nid in graph.g.nodes:
+            nd = graph.node(nid)
+            if nd.type == NodeType.ASSUMPTION:
+                if nd.status == Status.RETRACTED:
+                    withdrawn_or_disputed.append(f"{nd.label}={nd.value} (withdrawn)")
+                elif nd.status == Status.DISPUTED or nd.disputed_values:
+                    withdrawn_or_disputed.append(f"{nd.label} disputed={nd.disputed_values}")
+                elif nd.status in (Status.CANDIDATE, Status.TENTATIVE, Status.QUESTION) or nd.modality in ("preference", "candidate", "tentative", "possible", "question"):
+                    preferences.append(f"{nd.label}={nd.value} [{nd.modality}]")
+                else:
+                    u_str = f" ({nd.unit})" if nd.unit else ""
+                    confirmed.append(f"{nd.label}={nd.value}{u_str}")
+            elif nd.type == NodeType.DECISION and nd.status == Status.RETRACTED:
                 withdrawn_or_disputed.append(f"{nd.label}={nd.value} (withdrawn)")
-            elif nd.status == Status.DISPUTED or nd.disputed_values:
-                withdrawn_or_disputed.append(f"{nd.label} disputed={nd.disputed_values}")
-            elif nd.status in (Status.CANDIDATE, Status.TENTATIVE, Status.QUESTION) or nd.modality in ("preference", "candidate", "tentative", "possible", "question"):
-                preferences.append(f"{nd.label}={nd.value} [{nd.modality}]")
-            else:
-                u_str = f" ({nd.unit})" if nd.unit else ""
-                confirmed.append(f"{nd.label}={nd.value}{u_str}")
-        elif nd.type == NodeType.DECISION and nd.status == Status.RETRACTED:
-            withdrawn_or_disputed.append(f"{nd.label}={nd.value} (withdrawn)")
 
     bd_summary = ""
-    if budget_breakdown:
+    if budget_breakdown and active_domain != "general":
         u = budget_breakdown["unit"]
         t_str = _fmt_currency(budget_breakdown["total_budget"], u)
         a_str = _fmt_currency(budget_breakdown["total_allocated"], u)
@@ -284,12 +503,43 @@ def _assemble_generation_context(
         )
 
     dec_evals: list[str] = []
-    for nid in graph.g.nodes:
-        nd = graph.node(nid)
-        if nd.type == NodeType.DECISION and nd.status != Status.RETRACTED:
-            checks = evaluate_decision_checks(graph, nid)
-            chk_str = ", ".join(f"{k}:{v['status']}" for k, v in checks.items())
-            dec_evals.append(f"{nd.label}={nd.value} [{nd.status.value}] ({chk_str})")
+    if active_domain != "general":
+        for nid in graph.g.nodes:
+            nd = graph.node(nid)
+            if nd.type == NodeType.DECISION and nd.status != Status.RETRACTED:
+                checks = evaluate_decision_checks(graph, nid)
+                chk_str = ", ".join(f"{k}:{v['status']}" for k, v in checks.items())
+                dec_evals.append(f"{nd.label}={nd.value} [{nd.status.value}] ({chk_str})")
+
+    conflict_or_clar = ""
+    if report.conflicts:
+        c = report.conflicts[0]
+        conflict_or_clar = f"Hard conflict on {c['label']}: mutually exclusive values {c['values']}. Ask the user which one to keep."
+    elif report.disputes:
+        d = report.disputes[0]
+        conflict_or_clar = f"User disputed historical value {d['disputed_value']} for {d['label']}. Acknowledge it is disputed and ask what value to use."
+    elif report.clarifications:
+        conflict_or_clar = f"Clarification needed ({report.clarifications[0]['slot']}): {report.clarifications[0]['question']}"
+
+    guidance_bits: list[str] = []
+    if accepted_offer:
+        guidance_bits.append("The user explicitly accepted this offer. Execute the offered task completely right now and do NOT ask permission again.")
+    elif plan.candidate_evaluation:
+        if plan.candidate_evaluation.get("unknown"):
+            unk = ", ".join(plan.candidate_evaluation["unknown"])
+            guidance_bits.append(f"Candidate specs ({unk}) are UNVERIFIED (UNKNOWN); never claim it meets all requirements.")
+        if plan.candidate_evaluation.get("failed"):
+            fld = ", ".join(plan.candidate_evaluation["failed"])
+            guidance_bits.append(f"Candidate FAILS checks: {fld}; state this clearly.")
+    if budget_breakdown and active_domain != "general":
+        items_names = ", ".join(f"{it['label']} ({_fmt_currency(it['amount'], it['unit'])})" for it in budget_breakdown["items"])
+        rem_abs = _fmt_currency(abs(budget_breakdown["remaining_budget"]), budget_breakdown["unit"])
+        verb = "remaining" if budget_breakdown["within_budget"] else "over budget"
+        guidance_bits.append(
+            f"State the total budget, name the allocated items ({items_names}), and state {rem_abs} {verb}."
+        )
+    if active_domain == "general":
+        guidance_bits.append("Answer the user's open-ended question directly and naturally. Do NOT force laptop or trip slot-filling questions.")
 
     return {
         "user_text": user_text,
@@ -300,7 +550,9 @@ def _assemble_generation_context(
         "withdrawn_or_disputed": "; ".join(withdrawn_or_disputed),
         "budget_breakdown_summary": bd_summary,
         "decision_evaluations": "; ".join(dec_evals),
-        "required_grounding_notes": plan.natural_text,
+        "accepted_offer": accepted_offer["description"] if accepted_offer else "",
+        "pending_conflict_or_clarification": conflict_or_clar,
+        "policy_guidance": " ".join(guidance_bits),
     }
 
 
@@ -314,12 +566,13 @@ def _verify_and_finalize_lm_response(
     report: Report,
     budget_breakdown: dict[str, Any] | None,
     plan: ResponsePlan,
+    accepted_offer: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Deterministic Response Verifier (Section 6.5): checks domain isolation, numeric arithmetic, constraint status, and currency fidelity."""
+    """Deterministic Response Verifier (Layer 8): enforces domain isolation, arithmetic accuracy, honesty on UNKNOWN/FAIL, and offer execution without overwriting approved LM prose."""
     raw_out = (lm_res.get("raw_output") or "").strip()
     defects: list[str] = []
 
-    if not lm_res.get("lm_invoked") or not raw_out or len(raw_out) < 15:
+    if not lm_res.get("lm_invoked") or not raw_out or len(raw_out) < 12:
         return grounded_reference, {
             "lm_invoked": bool(lm_res.get("lm_invoked")),
             "response_source": "deterministic_grounded",
@@ -331,7 +584,7 @@ def _verify_and_finalize_lm_response(
 
     candidate = re.sub(r"\b[AD]\d+\b", "", raw_out).strip()
 
-    # Check 1: Strict cross-domain laptop bleed check in non-laptop domains
+    # Check 1: Strict cross-domain laptop bleed check in non-laptop domains (CI-02, CI-03, ARCH-02)
     if active_domain != "laptop" and re.search(
         r"\b(laptop|laptops|notebook|macbook|vram|gpu|ssd|dell|lenovo|asus|xps|thinkpad|ideapad|vivobook|college\s+major|what\s+course\s+or\s+major)\b",
         candidate,
@@ -349,8 +602,8 @@ def _verify_and_finalize_lm_response(
             candidate = re.sub(r"\bper\s+person\b", "", candidate, flags=re.I)
             candidate = re.sub(r"\s{2,}", " ", candidate).strip()
 
-    # Check 3: Multi-item budget arithmetic & remaining amount verification (CI-04, CI-06, CI-07)
-    if budget_breakdown:
+    # Check 3: Multi-item budget arithmetic & remaining amount verification (CI-04, CI-06, CI-07, ARCH-11)
+    if budget_breakdown and active_domain != "general":
         rem_val = abs(budget_breakdown["remaining_budget"])
         rem_comma = f"{rem_val:,}"
         rem_plain = str(rem_val)
@@ -360,52 +613,36 @@ def _verify_and_finalize_lm_response(
             if it["label"].lower() not in candidate.lower():
                 defects.append(f"missing_expense_item:{it['label']}")
 
-    # Check 4: Dispute, conflict, clarification, and UNKNOWN spec verification (CI-08, CI-09, CI-10)
+    # Check 4: Dispute, conflict, clarification, and UNKNOWN/FAIL spec honesty (CI-08, CI-09, ARCH-09, ARCH-10)
     if report.disputes and "disput" not in candidate.lower():
         defects.append("missing_dispute_acknowledgment")
-    if report.conflicts and "same time" not in candidate.lower() and "conflict" not in candidate.lower():
+    if report.conflicts and "same time" not in candidate.lower() and "conflict" not in candidate.lower() and "both" not in candidate.lower():
         defects.append("missing_conflict_explanation")
     if report.clarifications:
-        clar_q = report.clarifications[0]["question"]
-        if clar_q.lower()[:25] not in candidate.lower():
+        clar_slot = report.clarifications[0]["slot"].replace("_", " ").lower()
+        if clar_slot not in candidate.lower() and "?" not in candidate:
             defects.append("missing_clarification_question")
     if plan.candidate_evaluation and plan.candidate_evaluation.get("unknown"):
         if re.search(r"\b(meets\s+all|satisfies\s+all|fits\s+all)\b", candidate, re.I):
             defects.append("unknown_spec_promoted_to_pass")
+    if plan.candidate_evaluation and "budget" in plan.candidate_evaluation.get("failed", []):
+        if re.search(r"\b(within\s+(?:your\s+)?budget|fits\s+(?:your\s+)?budget)\b", candidate, re.I) and "not" not in candidate.lower():
+            defects.append("failed_budget_claimed_passing")
 
-    # Check 5: Laptop domain rubric preservation (ensures C1-C12 specialized hardware guidance is preserved)
-    if active_domain == "laptop" and not re.search(
-        r"\b(what\s+options|which\s+options|options\s+i\s+should\s+consider|where\s+should\s+i\s+start)\b",
-        user_text,
+    # Check 5: Repeated confirmation prevention after accepted offer (ARCH-04, ARCH-07)
+    if accepted_offer and re.search(
+        r"\b(?:would\s+you\s+like\s+(?:me\s+)?to|shall\s+i|do\s+you\s+want\s+me\s+to)\b[^?.!]{0,70}\?\s*$",
+        candidate,
         re.I,
-    ):
-        # Verify whether candidate preserves key required phrases from grounded_reference
-        if grounded_reference and grounded_reference != candidate:
-            defects.append("repaired_with_grounded_domain_constraints")
+    ) and len(candidate) < 160:
+        defects.append("repeated_permission_instead_of_execution")
 
-    if not defects:
+    # Only fall back to grounded_reference on hard invariant violations; otherwise keep Qwen's genuine approved LM output!
+    hard_defects = [d for d in defects if d != "unstated_currency_or_scope_fabrication"]
+    if not hard_defects:
         return candidate, {
             "lm_invoked": True,
-            "response_source": "lm_generated",
-            "active_domain": active_domain,
-            "lm_raw_output": raw_out,
-            "verification_passed": True,
-            "defects": [],
-        }
-
-    # If the LM response is in a non-laptop open-ended/recommendation turn and has no laptop bleed,
-    # and only needs exact budget arithmetic or clarification appended, combine or repair cleanly.
-    if (
-        "cross_domain_laptop_bleed" not in defects
-        and active_domain != "laptop"
-        and not budget_breakdown
-        and not report.disputes
-        and not report.conflicts
-        and not report.clarifications
-    ):
-        return candidate, {
-            "lm_invoked": True,
-            "response_source": "lm_verified_repaired",
+            "response_source": "lm_generated" if not defects else "lm_verified_repaired",
             "active_domain": active_domain,
             "lm_raw_output": raw_out,
             "verification_passed": True,
@@ -432,11 +669,13 @@ def _finalize_plan(
     history: list[dict] | None = None,
     active_domain: str = "general",
     budget_breakdown: dict[str, Any] | None = None,
+    accepted_offer: dict[str, Any] | None = None,
 ) -> ResponsePlan:
-    """Run LM Grounded Generation, Stage I (Deterministic Response Verifier & Consistency Gate), and Stage J (Turn Trace & UI Sync)."""
-    setattr(graph, "active_domain", active_domain)
+    """Run LM Grounded Generation, Stage I (Deterministic Response Verifier & Consistency Gate), Offer Tracking, and Stage J (Turn Trace)."""
+    if active_domain != "general":
+        setattr(graph, "active_domain", active_domain)
     context_package = _assemble_generation_context(
-        user_text, graph, ops, report, plan, active_domain, budget_breakdown
+        user_text, graph, ops, report, plan, active_domain, budget_breakdown, accepted_offer=accepted_offer
     )
 
     gen_info: dict[str, Any] = {
@@ -463,6 +702,7 @@ def _finalize_plan(
             report,
             budget_breakdown,
             plan,
+            accepted_offer=accepted_offer,
         )
         plan.natural_text = final_text
         gen_info.update(ver_meta)
@@ -470,9 +710,31 @@ def _finalize_plan(
 
     recent_q: list[str] = getattr(graph, "recent_questions", [])
     recent_r: list[str] = getattr(graph, "recent_responses", [])
+    offer_source_text = plan.follow_up_question or plan.natural_text
     if plan.follow_up_question:
         recent_q.append(plan.follow_up_question)
         setattr(graph, "recent_questions", recent_q)
+
+    # Detect offers either from the planned follow-up question or from the LM's final response text
+    detected_offer = _detect_offer(plan.natural_text) if use_lm else None
+    if not detected_offer and offer_source_text:
+        detected_offer = _detect_offer(offer_source_text)
+    if detected_offer and not accepted_offer:
+        offers_list = getattr(graph, "pending_offers", [])
+        for o in offers_list:
+            if o.get("status") == "pending":
+                o["status"] = "superseded"
+        offers_list.append({
+            "offer_id": f"OFFER-{len(offers_list) + 1}",
+            "action": detected_offer["action"],
+            "description": detected_offer["description"],
+            "question": detected_offer["question"],
+            "status": "pending",
+            "turn_created": graph.turn_counter,
+            "domain": active_domain,
+        })
+        setattr(graph, "pending_offers", offers_list)
+
     recent_r.append(plan.natural_text)
     setattr(graph, "recent_responses", recent_r)
 
@@ -531,11 +793,17 @@ def generate_turn_response(
             if op.id in graph.g:
                 plan.acknowledged_items.append(f"retracted:{graph.node(op.id).label}")
 
-    active_domain = _detect_active_domain(user_text, graph, added_or_revised_slots)
+    pending_offers: list[dict[str, Any]] = [
+        o for o in getattr(graph, "pending_offers", [])
+        if o.get("status") == "pending"
+    ]
+    active_domain = _detect_active_domain(
+        user_text, graph, added_or_revised_slots, has_pending_offer=bool(pending_offers)
+    )
     budget_breakdown = compute_budget_breakdown(graph)
     b_unit = budget_breakdown["unit"] if budget_breakdown else _slot_unit(graph, "budget", "INR" if active_domain == "laptop" else "")
 
-    def _done() -> ResponsePlan:
+    def _done(accepted_offer: dict[str, Any] | None = None) -> ResponsePlan:
         return _finalize_plan(
             plan,
             user_text,
@@ -546,7 +814,47 @@ def generate_turn_response(
             history=history,
             active_domain=active_domain,
             budget_breakdown=budget_breakdown,
+            accepted_offer=accepted_offer,
         )
+
+    # 0. Contextual Offer / Acceptance / Commitment Tracking (Section 7, ARCH-04, ARCH-05, ARCH-06, ARCH-07)
+    if pending_offers and not added_decisions and not report.disputes and not report.conflicts:
+        reply_kind = _classify_offer_reply(user_text, pending_offers, added_or_revised_slots, use_lm=use_lm)
+        if reply_kind == "ambiguous":
+            plan.dialogue_action = DialogueAction.CLARIFY.value
+            if len(pending_offers) > 1:
+                options_str = " or ".join(f"'{o['description']}'" for o in pending_offers[:2])
+                q = f"Which would you like to proceed with: {options_str}?"
+                plan.natural_text = f"You have multiple pending options. {q}"
+            else:
+                q = f"Just to clarify, would you like me to proceed with {pending_offers[-1]['description']}?"
+                plan.natural_text = q
+            plan.follow_up_question = q
+            return _done()
+        if reply_kind == "accept":
+            target_offer = pending_offers[-1]
+            target_offer["status"] = "fulfilled"
+            setattr(graph, "last_resolved_offer", target_offer)
+            exec_text, exec_q, action_val = _fulfill_offer(
+                target_offer, graph, slots, active_domain, b_unit, budget_breakdown
+            )
+            plan.dialogue_action = action_val
+            if added_or_revised_slots:
+                slot_ack = ", ".join(f"{k.replace('_', ' ')} ({v})" for k, v in added_or_revised_slots.items())
+                plan.natural_text = f"Got it—updated {slot_ack}. {exec_text}"
+            else:
+                plan.natural_text = exec_text
+            plan.follow_up_question = exec_q
+            return _done(accepted_offer=target_offer)
+        if reply_kind == "decline" and not added_or_revised_slots:
+            target_offer = pending_offers[-1]
+            target_offer["status"] = "declined"
+            setattr(graph, "last_resolved_offer", target_offer)
+            plan.dialogue_action = DialogueAction.ACKNOWLEDGE_AND_ADVANCE.value
+            q = _next_guided_question(slots, recent_questions, domain=active_domain)
+            plan.follow_up_question = q
+            plan.natural_text = f"Understood, we can skip that. {q}"
+            return _done()
 
     # 1. Check for historical queries ("What was my original budget?")
     hist_ans = answer_historical_query(user_text, graph)
@@ -940,6 +1248,13 @@ def generate_turn_response(
                 parts.append(f"Understood—I've set your strict maximum budget to {_fmt_currency(b_val, b_unit)}.")
             else:
                 parts.append(f"Got it, I've updated your budget to {_fmt_currency(b_val, b_unit)}.")
+            other_bits = [
+                f"{k.replace('_', ' ')} ({', '.join(str(x) for x in v) if isinstance(v, list) else v})"
+                for k, v in added_or_revised_slots.items()
+                if k not in ("budget", "budget_flexibility")
+            ]
+            if other_bits:
+                parts.append(f"I've also recorded your preferences for {', '.join(other_bits)}.")
             if decisions:
                 viable, over_budget = [], []
                 for did in decisions:
@@ -957,7 +1272,11 @@ def generate_turn_response(
                     )
                 elif viable:
                     parts.append(f"Your current candidate ({', '.join(viable)}) fits within that budget.")
-            else:
+            gen_ans_in_turn = _answer_general_question(user_text, slots, domain=active_domain)
+            if gen_ans_in_turn:
+                plan.dialogue_action = DialogueAction.ANSWER.value
+                parts.append(f"Regarding your question: {gen_ans_in_turn}")
+            elif not decisions:
                 q = _next_guided_question(slots, recent_questions, domain=active_domain)
                 plan.follow_up_question = q
                 parts.append(q)
@@ -996,10 +1315,12 @@ def generate_turn_response(
                 elif unknown_c:
                     stale_notes.append(f"We'll need to verify whether {nd.label} supports the updated {', '.join(unknown_c)} requirement.")
 
+        gen_ans_in_turn = _answer_general_question(user_text, slots, domain=active_domain)
+        ans_prefix = f" Regarding your question: {gen_ans_in_turn}" if gen_ans_in_turn else ""
         q = _next_guided_question(slots, recent_questions, domain=active_domain)
         plan.follow_up_question = q
         impact_str = (" " + " ".join(stale_notes)) if stale_notes else ""
-        plan.natural_text = f"I've updated your preferences with {', '.join(summary_bits)}.{impact_str} {q}"
+        plan.natural_text = f"I've updated your preferences with {', '.join(summary_bits)}.{impact_str}{ans_prefix} {q}"
         return _done()
 
     # 16. Reaffirmation of an existing candidate or preference (C10: "I still prefer Dell XPS 15" / "I still prefer Dell")
@@ -1013,7 +1334,15 @@ def generate_turn_response(
         plan.natural_text = f"Understood—keeping {t_str} as your active preference without creating duplicates. {q}"
         return _done()
 
-    # 17. Domain-aware context-grounded progression when no new slot was extracted
+    # 17. Domain-aware context-grounded progression or open-ended general Q&A
+    if active_domain == "general":
+        plan.dialogue_action = DialogueAction.ANSWER.value
+        plan.follow_up_question = None
+        plan.natural_text = (
+            "Here to help—let me answer your question directly or feel free to share more details on what you'd like explained."
+        )
+        return _done()
+
     plan.dialogue_action = DialogueAction.ANSWER.value if "?" in user_text else DialogueAction.EXPLAIN.value
     q = _next_guided_question(slots, recent_questions, domain=active_domain)
     plan.follow_up_question = q
@@ -1038,15 +1367,14 @@ def generate_turn_response(
         for k, v in list(slots.items())[:3]:
             known_summary.append(f"{k.replace('_', ' ')} ({v})")
 
-    if known_summary:
-        plan.natural_text = (
-            f"Taking into account your {', '.join(known_summary)} regarding \"{user_text.strip()[:60]}\", "
-            f"let's narrow down the next key detail. {q}"
-        )
+    # Clean direct natural progression without rigid quote scaffolding (Section 8, ARCH-01)
+    if "?" in user_text:
+        plan.dialogue_action = DialogueAction.ANSWER.value
+        plan.natural_text = f"Based on what you've shared, {q[0].lower() + q[1:]}"
+    elif known_summary:
+        plan.natural_text = f"Got it—keeping your {', '.join(known_summary)} in mind. {q}"
     else:
-        plan.natural_text = (
-            f"To help you with \"{user_text.strip()[:60]}\", {q[0].lower() + q[1:]}"
-        )
+        plan.natural_text = f"To help you narrow things down, {q[0].lower() + q[1:]}"
     return _done()
 
 
@@ -1118,6 +1446,12 @@ def _build_debug_diagnostics(
         "dialogue_plan": {
             "dialogue_action": plan.dialogue_action,
             "follow_up_question": plan.follow_up_question,
+            "pending_offers": [o for o in getattr(graph, "pending_offers", []) if o.get("status") == "pending"],
+            "last_resolved_offer": getattr(graph, "last_resolved_offer", None),
+        },
+        "commitment_tracking": {
+            "pending_offers": [o for o in getattr(graph, "pending_offers", []) if o.get("status") == "pending"],
+            "last_resolved_offer": getattr(graph, "last_resolved_offer", None),
         },
         "reasoning": {
             "newly_stale": list(report.newly_stale),

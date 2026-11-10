@@ -46,7 +46,7 @@ CHAT_SYSTEM = ("You are a friendly, helpful assistant in a chat. Answer naturall
 def get_lm() -> QwenLM:
     global _lm
     if _lm is None:
-        _lm = QwenLM(max_new_tokens=200)
+        _lm = QwenLM(max_new_tokens=360)
     return _lm
 
 
@@ -162,17 +162,58 @@ def chat_reply(history: list[dict], message: str, notes: str) -> str:
 
 
 GROUNDED_CHAT_SYSTEM = (
-    "You are DARC, an intelligent, helpful, domain-adaptive conversational assistant backed by a dependency-aware belief tracker.\n"
-    "Follow these strict rules in every response:\n"
-    "1. Respond directly and naturally to the user's latest message in the active domain (e.g., travel/trip planning, laptop shopping, dining, photography/event planning, or general Q&A).\n"
-    "2. NEVER mention laptops, RAM, VRAM, GPUs, laptop brands (Dell/HP/Lenovo/ASUS), or college majors unless the active domain is explicitly 'laptop'.\n"
-    "3. Ground all numbers, constraints, and status claims strictly in the provided [Grounded State & Reasoning Context]:\n"
-    "   - If a [Budget Breakdown] is provided, explicitly state the total budget, each itemized expense amount, the total allocated amount, and the exact remaining budget (or exact over-budget amount).\n"
-    "   - Do NOT invent currency symbols (₹, $, £, €) or 'per person' scope when Currency unit is 'none'.\n"
-    "   - If a candidate has UNKNOWN or FAIL checks, never claim it meets all requirements.\n"
-    "   - Never treat retracted/withdrawn or disputed items as active requirements.\n"
-    "4. Keep your response concise (2-4 sentences), helpful, and include at most ONE natural follow-up question in the active domain. Never output internal node IDs like A1 or D1."
+    "You are DARC, a natural, intelligent, general-purpose conversational assistant backed by a dependency-aware belief and constraint tracker.\n"
+    "Follow these core rules in every response:\n"
+    "1. Converse naturally like a helpful AI assistant. Respond directly to the user's latest message, question, or instruction without forcing a rigid questionnaire.\n"
+    "2. Topic Isolation: Stay strictly on the user's active topic. NEVER mention laptops, RAM, VRAM, GPUs, laptop brands, or college majors unless the user is actively discussing that topic.\n"
+    "3. Grounding & Honesty:\n"
+    "   - Ground every recommendation, comparison, and factual claim in [Grounded State & Reasoning Context].\n"
+    "   - Distinguish confirmed user facts/constraints from soft preferences, tentative ideas, and unverified/UNKNOWN attributes.\n"
+    "   - If [Accepted Offer to Execute] is present, perform that offered task directly and completely right now—do NOT ask for permission again.\n"
+    "   - If [Budget Breakdown] is present, explicitly mention the total budget, EACH allocated item by name and amount, and the exact remaining (or overrun) amount.\n"
+    "   - Never invent currency symbols (₹, $, £, €) or 'per person' scope when Currency unit is 'none'.\n"
+    "   - If a candidate has UNKNOWN or FAIL checks, never claim it meets all requirements; state clearly what fails or cannot be verified yet.\n"
+    "   - Never treat withdrawn or disputed items as active requirements.\n"
+    "4. Concise & Complete Output: Aim for concise, complete responses (typically 3-5 sentences or up to 4 brief points—always finish cleanly without mid-sentence cutoff). Ask at most ONE relevant follow-up question only when helpful (never repeat a declined question, and do not force a follow-up question after general explanations). Never output internal IDs like A1 or D1."
 )
+
+
+_OFFER_JUDGE_SYSTEM = (
+    "You classify how a user replied to a pending assistant offer.\n"
+    "Output ONLY one label from: ACCEPT, DECLINE, AMBIGUOUS, UNRELATED.\n"
+    "- ACCEPT: user agrees to proceed with the offered action ('yes', 'sure', 'go ahead', 'please do', 'that would help', 'ok').\n"
+    "- DECLINE: user declines or skips the offer ('no', 'no thanks', 'skip that', 'not now', 'let's talk about prices instead').\n"
+    "- AMBIGUOUS: reply is hesitant/unclear or asks which option is meant ('maybe', 'which one?', 'not sure').\n"
+    "- UNRELATED: user asks an unrelated question or switches topic without accepting or declining."
+)
+
+
+def classify_offer_reply_lm(offer_description: str, user_reply: str) -> str | None:
+    """Optional contextual LM classifier for nuanced replies to pending assistant offers."""
+    try:
+        lm = get_lm()
+        prompt = f"Pending assistant offer: {offer_description}\nUser reply: {user_reply}\nLabel:"
+        out = lm.generate(_OFFER_JUDGE_SYSTEM, [prompt])[0].strip().upper()
+        for lbl in ("ACCEPT", "DECLINE", "AMBIGUOUS", "UNRELATED"):
+            if lbl in out:
+                return lbl
+    except Exception:
+        pass
+    return None
+
+
+def _is_relevant_history_turn(txt: str, active_domain: str) -> bool:
+    if active_domain == "general":
+        return False
+    if active_domain != "laptop" and re.search(
+        r"\b(laptop|ram|vram|gpu|dell|lenovo|asus|hp\s+(?:pavilion|envy)|college\s+major|coursework)\b", txt, re.I
+    ):
+        return False
+    if active_domain == "laptop" and re.search(
+        r"\b(thailand|bangkok|chiang\s+mai|phuket|boating|itinerary|trip\s+in\s+may|vacation|hotel)\b", txt, re.I
+    ):
+        return False
+    return True
 
 
 def generate_grounded_response(
@@ -184,13 +225,10 @@ def generate_grounded_response(
         lm = get_lm()
         turns: list[str] = []
         active_domain = context_package.get("active_domain", "general")
-        for m in (history or [])[-4:]:
+        for m in (history or [])[-6:]:
             who = "User" if m.get("role") == "user" else "Assistant"
             txt = (m.get("content") or m.get("text") or "").strip()
-            if not txt:
-                continue
-            # Filter out prior laptop turns if the user switched to a non-laptop domain
-            if active_domain != "laptop" and re.search(r"\b(laptop|ram|vram|gpu|dell|lenovo|asus|college\s+major)\b", txt, re.I):
+            if not txt or not _is_relevant_history_turn(txt, active_domain):
                 continue
             turns.append(f"{who}: {txt}")
 
@@ -199,18 +237,23 @@ def generate_grounded_response(
             f"- Active Domain: {active_domain}",
             f"- Conversational Objective: {context_package.get('conversational_objective', 'ANSWER')}",
         ]
-        if context_package.get("confirmed_facts"):
-            ctx_lines.append(f"- Confirmed Facts & Constraints: {context_package['confirmed_facts']}")
-        if context_package.get("preferences"):
-            ctx_lines.append(f"- Preferences & Candidates: {context_package['preferences']}")
-        if context_package.get("withdrawn_or_disputed"):
-            ctx_lines.append(f"- Withdrawn / Disputed (not active): {context_package['withdrawn_or_disputed']}")
-        if context_package.get("budget_breakdown_summary"):
-            ctx_lines.append(f"- [Budget Breakdown]: {context_package['budget_breakdown_summary']}")
-        if context_package.get("decision_evaluations"):
-            ctx_lines.append(f"- Decision / Candidate Checks: {context_package['decision_evaluations']}")
-        if context_package.get("required_grounding_notes"):
-            ctx_lines.append(f"- Required Grounding Notes: {context_package['required_grounding_notes']}")
+        if active_domain != "general":
+            if context_package.get("confirmed_facts"):
+                ctx_lines.append(f"- Confirmed User Facts & Hard Constraints: {context_package['confirmed_facts']}")
+            if context_package.get("preferences"):
+                ctx_lines.append(f"- Soft Preferences & Tentative / Undecided Ideas: {context_package['preferences']}")
+            if context_package.get("withdrawn_or_disputed"):
+                ctx_lines.append(f"- Withdrawn / Disputed (NOT active): {context_package['withdrawn_or_disputed']}")
+            if context_package.get("budget_breakdown_summary"):
+                ctx_lines.append(f"- [Budget Breakdown]: {context_package['budget_breakdown_summary']}")
+            if context_package.get("decision_evaluations"):
+                ctx_lines.append(f"- [Decision / Candidate Checks]: {context_package['decision_evaluations']}")
+        if context_package.get("accepted_offer"):
+            ctx_lines.append(f"- [Accepted Offer to Execute Directly]: {context_package['accepted_offer']}")
+        if context_package.get("pending_conflict_or_clarification"):
+            ctx_lines.append(f"- [Conflict / Clarification Needed]: {context_package['pending_conflict_or_clarification']}")
+        if context_package.get("policy_guidance"):
+            ctx_lines.append(f"- Policy Guidance: {context_package['policy_guidance']}")
 
         history_block = ("\n".join(turns) + "\n") if turns else ""
         prompt = (

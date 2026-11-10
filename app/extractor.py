@@ -637,16 +637,23 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     unsure_specs_m = _UNSURE_SPECS_RE.search(message)
     os_m = _OS_RE.search(message)
     color_m = _COLOR_RE.search(message)
-    purposes, future_purposes = _extract_current_and_future_purposes(message)
+    purpose_msg = re.sub(
+        r"(?:,?\s*\band\s+)?(?:please\s+)?explain\s+whether\b.*$|\bis\s+\w+(?:\s+\w+)?\s+enough\s+for\b.*$",
+        "",
+        message,
+        flags=re.I,
+    )
+    purposes, future_purposes = _extract_current_and_future_purposes(purpose_msg)
     month_m = _MONTH_RE.search(message)
     loc_m = _LOCATION_RE.search(message)
     cuisine_m = _CUISINE_RE.search(message)
     stars_m = _STARS_RE.search(message)
     people_m = _PEOPLE_RE.search(message)
 
-    # C7: General conceptual / hardware knowledge question -> do not mutate graph state
-    if re.search(
-        r"\b(what\s+is\s+the\s+difference\s+between|what\s+does\s+\w+\s+(?:mean|do)|how\s+does\s+\w+\s+work|explain\s+the\s+difference)\b",
+    # C7: Pure conceptual / general knowledge question -> do not mutate graph state
+    has_personal_constraints = any([money is not None, ram is not None, storage is not None, bool(all_screens), vram_gb is not None])
+    if not has_personal_constraints and re.search(
+        r"\b(what\s+is\s+the\s+difference\s+between|what\s+does\s+[\w\-]+\s+(?:mean|do)|how\s+does\s+[\w\-]+\s+work|explain\s+(?:the\s+difference|what\s+[\w\-]+\s+(?:is|means)))\b",
         message,
         re.I,
     ):
@@ -1444,6 +1451,13 @@ def rule_extract(message: str, graph: DependencyGraph) -> OpList:
     return parse_ops(json.dumps({"ops": ops}))
 
 
+_CONCEPTUAL_OR_ACK_RE = re.compile(
+    r"^(?:(?:can\s+you\s+)?(?:explain|define|describe|tell\s+me\s+(?:about|what|how|why))\b|"
+    r"(?:yes|yeah|yep|sure|no|nope|no\s+thanks|go\s+ahead|skip\s+(?:that|it)|ok|okay)[.!?, ]*$)",
+    re.I,
+)
+
+
 def extract(
     message: str,
     graph: DependencyGraph,
@@ -1457,9 +1471,10 @@ def extract(
         try:
             from app.qwen_extractor import extract_ops
 
-            # Never let Qwen override questions, tentative statements, conflicts, flexibility, or ambiguous budget revisions
+            # Never let Qwen override questions, conceptual queries, acknowledgements, tentative statements, conflicts, flexibility, or ambiguous budget revisions
             if (
                 _QUESTION_CUES.search(message)
+                or (_CONCEPTUAL_OR_ACK_RE.search(message.strip()) and not rule_ops.ops and not re.search(r"\d", message))
                 or _TENTATIVE_CUES.search(message)
                 or _SIMULTANEOUS_CONFLICT_CUES.search(message)
                 or _FLEXIBILITY_CUES.search(message)
