@@ -23,6 +23,8 @@ OP_ALIASES = {
     "DECIDE": Op.DECIDE, "SELECT": Op.DECIDE, "CHOOSE": Op.DECIDE, "PICK": Op.DECIDE, "COMMIT": Op.DECIDE,
     "LINK": Op.LINK, "DEPEND": Op.LINK, "DEPENDS": Op.LINK, "DEPENDS_ON": Op.LINK, "CONNECT": Op.LINK,
     "HYPOTHESIZE": Op.HYPOTHESIZE, "HYPOTHETICAL": Op.HYPOTHESIZE, "HYPOTHESIS": Op.HYPOTHESIZE,
+    "PREFER": Op.PREFER, "PREFERENCE": Op.PREFER, "LIKE": Op.PREFER, "DISLIKE": Op.PREFER, "AVOID": Op.PREFER,
+    "PRIORITIZE": Op.PREFER, "PRIORITISE": Op.PREFER, "FAVOUR": Op.PREFER, "FAVOR": Op.PREFER,
     "WHAT_IF": Op.HYPOTHESIZE, "WHATIF": Op.HYPOTHESIZE, "SUPPOSE": Op.HYPOTHESIZE, "EXPLORE": Op.HYPOTHESIZE,
 }
 
@@ -157,11 +159,39 @@ def parse_operations(raw: Any) -> tuple[list[Proposal], list[Diagnostic]]:
         if op == Op.DECIDE and stage is None:
             stage = Stage.SELECTED
 
+        if op == Op.LINK and str(item.get("relation", "")).lower() in ("conflicts_with", "conflict", "incompatible", "excludes"):
+            item = {**item, "conflicts_with": item.get("conflicts_with") or item.get("with") or item.get("to") or item.get("depends_on")}
+            item.pop("depends_on", None)
         deps = item.get("depends_on", item.get("dependencies", item.get("because_of", [])))
         if isinstance(deps, (str, int)):
             deps = [deps]
         if not isinstance(deps, list):
             deps = []
+
+        conf = item.get("conflicts_with", item.get("incompatible_with", item.get("excludes", [])))
+        if isinstance(conf, (str, int)):
+            conf = [conf]
+        if not isinstance(conf, list):
+            conf = []
+        scope = item.get("scope", item.get("valid_for", item.get("temporary_for", item.get("condition", item.get("applies_when")))))
+        scope = str(scope).strip() if scope not in (None, "", False) else None
+
+        pol = str(item.get("polarity", "") or "").lower()
+        if pol in ("negative", "dislike", "avoid", "neg", "-", "against"):
+            pol = "negative"
+        elif pol in ("positive", "like", "prefer", "pos", "+", "favour", "favor"):
+            pol = "positive"
+        else:
+            pol = "negative" if key in ("DISLIKE", "AVOID") else "positive"
+        ptype = str(item.get("preference_type", item.get("pref_type", "")) or "explicit").lower()
+        ptype = ptype if ptype in ("explicit", "inferred") else "explicit"
+        prio = str(item.get("priority", item.get("strength", "")) or "medium").lower()
+        prio = prio if prio in ("low", "medium", "high") else {"strong": "high", "weak": "low"}.get(prio, "medium")
+        tw = item.get("tradeoff_with", item.get("trade_off_with", []))
+        if isinstance(tw, (str, int)):
+            tw = [tw]
+        if not isinstance(tw, list):
+            tw = []
 
         agg = str(item.get("aggregate", "none") or "none").lower()
         if agg not in ("none", "sum", "count"):
@@ -179,7 +209,9 @@ def parse_operations(raw: Any) -> tuple[list[Proposal], list[Diagnostic]]:
             stage=stage, comparator=comp, bound=bnum, aggregate=agg,
             hypothetical=bool(item.get("hypothetical", False)) or op == Op.HYPOTHESIZE,
             evidence=str(item.get("evidence", item.get("quote", "")) or ""),
-            certainty=float(item.get("certainty", 1.0) or 1.0) if to_number(item.get("certainty", 1.0)) is not None else 1.0,
+            certainty=(lambda c: float(c) if to_number(c) is not None else 1.0)(item.get("certainty", item.get("confidence", 1.0)) or 1.0),
+            polarity=pol, ptype=ptype, priority=prio, tradeoff_with=[str(x) for x in tw],
+            scope=scope, alias=(str(item["alias"]).strip() if item.get("alias") else None), conflicts_with=[str(c) for c in conf],
             raw=item,
         )
         out.append(p)

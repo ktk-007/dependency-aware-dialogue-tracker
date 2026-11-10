@@ -46,6 +46,7 @@ class Op(str, Enum):
     DECIDE = "DECIDE"          # move a decision through its lifecycle
     LINK = "LINK"
     HYPOTHESIZE = "HYPOTHESIZE"
+    PREFER = "PREFER"          # a like / dislike / priority: Preference State, never a fact or a constraint
 
 
 _ARTICLES = {"the", "a", "an", "our", "my", "your", "their", "its"}
@@ -64,6 +65,18 @@ def norm(text: Any) -> str:
             w = w[:-1]
         out.append(w)
     return " ".join(out)
+
+
+def same_entity(a: Any, b: Any) -> bool:
+    """'Acme' and 'Acme widget' name the same thing; 'Acme' and 'Acme dock' might not, so only a leading
+    match with at most two extra words counts."""
+    na, nb = norm(a).split(), norm(b).split()
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
+    return long_[: len(short)] == short and len(long_) - len(short) <= 2 and len(short) >= 1
 
 
 def to_number(v: Any) -> Optional[float]:
@@ -115,19 +128,24 @@ class Node:
     created_turn: int = 0
     evidence: str = ""
     certainty: float = 1.0
+    alias: Optional[str] = None            # human name for a combined limit, e.g. "budget"
+    scope: Optional[str] = None            # "this weekend", "for now": a temporary value that coexists with the base one
     history: list = field(default_factory=list)
 
     @property
     def label(self) -> str:
         s = "" if self.subject in ("", "_") else f"{self.subject} · "
+        sc = f" [{self.scope}]" if self.scope else ""
         if self.kind == Kind.CONSTRAINT:
             agg = {"sum": "total ", "count": "count of "}.get(self.aggregate, "")
-            attr = "amounts" if self.attribute.strip() == "*" else self.attribute
-            return f"{s}{agg}{attr} {self.comparator} {self.bound:g}{(' ' + self.unit) if self.unit else ''}"
+            attr = (self.alias or "amounts") if self.attribute.strip() == "*" else self.attribute
+            if self.attribute.strip() == "*" and self.alias:
+                agg = ""
+            return f"{s}{agg}{attr} {self.comparator} {self.bound:g}{(' ' + self.unit) if self.unit else ''}{sc}"
         if self.kind == Kind.DECISION:
             return f"{self.attribute} → {self.value}"
         u = f" {self.unit}" if self.unit else ""
-        return f"{s}{self.attribute} = {self.value}{u}"
+        return f"{s}{self.attribute} = {self.value}{u}{sc}"
 
     def key(self) -> tuple:
         base = (norm(self.subject) or "_", norm(self.attribute))
@@ -166,6 +184,13 @@ class Proposal:
     hypothetical: bool = False
     evidence: str = ""
     certainty: float = 1.0
+    scope: Optional[str] = None
+    alias: Optional[str] = None
+    polarity: str = "positive"            # preferences
+    ptype: str = "explicit"
+    priority: str = "medium"
+    tradeoff_with: list = field(default_factory=list)
+    conflicts_with: list = field(default_factory=list)   # ids / "subject.attribute" this item cannot coexist with
     raw: dict = field(default_factory=dict)
 
 

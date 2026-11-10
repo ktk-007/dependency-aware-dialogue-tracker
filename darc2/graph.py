@@ -13,7 +13,7 @@ from collections import defaultdict
 from typing import Any, Optional
 
 from .types import (Edge, Event, Kind, Node, SELECTED_STAGES, Status, Version,
-                    norm, same_value, to_number)
+                    norm, same_entity, same_value, to_number)
 
 _PREFIX = {Kind.FACT: "F", Kind.ASSUMPTION: "A", Kind.CONSTRAINT: "C", Kind.DECISION: "D"}
 _DIRECTION = {"<=": "U", "<": "U", ">=": "L", ">": "L", "==": "E"}
@@ -56,10 +56,11 @@ class DependencyGraph:
 
     # ------------------------------------------------------------ lookup
     def find(self, subject: str, attribute: str, kinds=(Kind.FACT, Kind.ASSUMPTION),
-             statuses=(Status.ACTIVE, Status.DISPUTED)) -> list[Node]:
+             statuses=(Status.ACTIVE, Status.DISPUTED), scope: Optional[str] = None) -> list[Node]:
         s, a = norm(subject) or "_", norm(attribute)
         pool = [n for n in self.nodes.values()
-                if n.kind in kinds and n.status in statuses and norm(n.attribute) == a]
+                if n.kind in kinds and n.status in statuses and norm(n.attribute) == a
+                and norm(n.scope) == norm(scope)]
         exact = [n for n in pool if (norm(n.subject) or "_") == s]
         if exact:
             return exact
@@ -94,6 +95,8 @@ class DependencyGraph:
         while stack:
             cur = stack.pop()
             for e in self.edges:
+                if e.relation == "conflicts_with":
+                    continue
                 if e.src == cur and e.dst not in out:
                     out.add(e.dst)
                     stack.append(e.dst)
@@ -103,7 +106,12 @@ class DependencyGraph:
                  evidence: str = "") -> tuple[bool, str]:
         if src == dst:
             return False, "self-dependency"
-        if any(e.src == src and e.dst == dst for e in self.edges):
+        if relation == "conflicts_with":
+            if any(e.relation == "conflicts_with" and {e.src, e.dst} == {src, dst} for e in self.edges):
+                return False, "exists"
+            self.edges.append(Edge(src, dst, relation, evidence, self.nodes[src].version))
+            return True, "ok"
+        if any(e.src == src and e.dst == dst and e.relation != "conflicts_with" for e in self.edges):
             return False, "exists"
         if src in self.downstream(dst):
             return False, f"would create a cycle ({dst} already feeds {src})"
@@ -113,7 +121,7 @@ class DependencyGraph:
     def acknowledge(self, dst: str) -> int:
         n = 0
         for e in self.edges:
-            if e.dst == dst:
+            if e.dst == dst and e.relation != "conflicts_with":
                 u = self.nodes.get(e.src)
                 if u and (e.seen_version != u.version or (u.status == Status.RETRACTED and not e.ack_dead)):
                     e.seen_version = u.version
@@ -125,7 +133,8 @@ class DependencyGraph:
     def stale_reasons(self) -> dict[str, list[str]]:
         incoming: dict[str, list[Edge]] = defaultdict(list)
         for e in self.edges:
-            incoming[e.dst].append(e)
+            if e.relation != "conflicts_with":
+                incoming[e.dst].append(e)
         memo: dict[str, list[str]] = {}
 
         def rec(nid: str) -> list[str]:
@@ -158,15 +167,15 @@ class DependencyGraph:
 
     def counted(self, n: Node) -> bool:
         """Does this node take part in constraint arithmetic right now?"""
-        if n.status != Status.ACTIVE or n.kind == Kind.CONSTRAINT:
-            return False
+        if n.status != Status.ACTIVE or n.kind == Kind.CONSTRAINT or n.scope:
+            return False          # temporary (scoped) values are shown but never enter the arithmetic
         if n.kind == Kind.DECISION:
             return n.stage in SELECTED_STAGES
         s = norm(n.subject)
         if s and s != "_":
             owners = [d for d in self.nodes.values()
                       if d.kind == Kind.DECISION and d.group and d.status != Status.HYPOTHETICAL
-                      and norm(d.value) == s]
+                      and same_entity(d.value, n.subject)]
             # facts about an option only count once that option is selected
             if owners and not any(d.status == Status.ACTIVE and d.stage in SELECTED_STAGES for d in owners):
                 return False
@@ -225,9 +234,40 @@ class DependencyGraph:
                           "uncertain": disputed}
         return dict(violated), info
 
+    def _live(self, n: Node) -> bool:
+        if n.status != Status.ACTIVE:
+            return False
+        if n.kind == Kind.DECISION:
+            return n.stage in SELECTED_STAGES
+        if n.kind in (Kind.FACT, Kind.ASSUMPTION):
+            s = norm(n.subject)
+            if s and s != "_":
+                owners = [d for d in self.nodes.values() if d.kind == Kind.DECISION and d.group
+                          and d.status != Status.HYPOTHETICAL and same_entity(d.value, n.subject)]
+                if owners and not any(d.status == Status.ACTIVE and d.stage in SELECTED_STAGES for d in owners):
+                    return False
+        return True
+
+    def evaluate_conflicts(self) -> list[dict]:
+        """Semantic incompatibilities the model declared (conflicts_with edges). The model supplies the
+        judgement ("a steak order is incompatible with 'vegetarian'"); the engine only tracks whether both
+        sides are currently live."""
+        out = []
+        for e in self.edges:
+            if e.relation != "conflicts_with":
+                continue
+            a, b = self.nodes.get(e.src), self.nodes.get(e.dst)
+            if a and b and self._live(a) and self._live(b):
+                out.append({"a": a.id, "b": b.id, "evidence": e.evidence})
+        return out
+
     def flags(self) -> dict:
         v, info = self.evaluate_constraints()
-        return {"stale": self.stale_reasons(), "violated": v, "constraints": info}
+        conflicts = self.evaluate_conflicts()
+        for c in conflicts:
+            v.setdefault(c["a"], []).append(c["b"])
+            v.setdefault(c["b"], []).append(c["a"])
+        return {"stale": self.stale_reasons(), "violated": v, "constraints": info, "conflicts": conflicts}
 
     # ------------------------------------------------------------ views
     def committed(self) -> list[Node]:

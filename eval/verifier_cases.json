@@ -1,0 +1,326 @@
+{
+ "acts": [
+  {
+   "earlier": "The marathon training plan is 12 weeks.",
+   "text": "Let's stretch it to 16 weeks so I have a proper taper.",
+   "label": "change"
+  },
+  {
+   "earlier": "The cabin holds 6 guests.",
+   "text": "We've had two more people confirm, so plan for 8.",
+   "label": "change"
+  },
+  {
+   "earlier": "The report is due on the 14th.",
+   "text": "The committee moved it, it's the 21st now.",
+   "label": "change"
+  },
+  {
+   "earlier": "The garden bed is 3 metres long.",
+   "text": "I'd like to extend it to 5 metres this spring.",
+   "label": "change"
+  },
+  {
+   "earlier": "The loan term is 24 months.",
+   "text": "After talking to the bank we'll take 36 months.",
+   "label": "change"
+  },
+  {
+   "earlier": "The band will play for 45 minutes.",
+   "text": "Give them a full hour instead.",
+   "label": "change"
+  },
+  {
+   "earlier": "The recipe uses 2 cups of flour.",
+   "text": "Use 3 cups, I want it denser.",
+   "label": "change"
+  },
+  {
+   "earlier": "The server has 16 GB of memory.",
+   "text": "We upgraded it to 32 GB last night.",
+   "label": "change"
+  },
+  {
+   "earlier": "The class size is 20 students.",
+   "text": "Capacity is going up to 25 next term.",
+   "label": "change"
+  },
+  {
+   "earlier": "The tank is filled to 40 litres.",
+   "text": "Top it up to 50 litres please.",
+   "label": "change"
+  },
+  {
+   "earlier": "The conference is in March.",
+   "text": "Sorry, I said March but it's actually April.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The shelf is 90 cm wide.",
+   "text": "That was a typo on my part, it's 60 cm.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The wedding has 80 guests.",
+   "text": "I misread the list. It's 108 guests.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The flight leaves at 9.",
+   "text": "No, I got that wrong, it leaves at 7.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The pump runs at 30 psi.",
+   "text": "I swapped the numbers earlier, the right figure is 13 psi.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The rent is 900 a month.",
+   "text": "Wait, I told you the wrong amount. It's 1,200.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The trail is 8 km.",
+   "text": "My mistake, the sign says 6 km.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The parcel weighs 4 kg.",
+   "text": "I read the scale upside down, it weighs 7 kg.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The meeting has 5 attendees.",
+   "text": "Ignore that, I counted wrong: 9 attendees.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The tower is 55 metres tall.",
+   "text": "I was wrong about the height, it's 45 metres.",
+   "label": "correction"
+  },
+  {
+   "earlier": "The deadline is next Friday.",
+   "text": "Maybe we could push it to the Monday after, not sure.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The team has 7 people.",
+   "text": "I think it might be 9 by summer, but nothing is signed.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The oven temperature is 180 degrees.",
+   "text": "Perhaps 200 would work better? I haven't tried it.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The trip budget is 2000.",
+   "text": "I'm wondering if 2500 is realistic, just thinking out loud.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The room fits 30 chairs.",
+   "text": "Could it possibly fit 40? No idea.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The sprint lasts 2 weeks.",
+   "text": "Not sure, but three weeks sounds tempting.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The hike takes 5 hours.",
+   "text": "Might be closer to 6, depends on the weather.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The paint needs 3 coats.",
+   "text": "Possibly 2 would do, I'm undecided.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The lease is 12 months.",
+   "text": "I'm leaning towards 18, though I could easily change my mind.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The channel has 400 members.",
+   "text": "Roughly 450, I guess, I haven't checked.",
+   "label": "hedge"
+  },
+  {
+   "earlier": "The gym opens at 6.",
+   "text": "The gym opens at 5.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The invoice total is 340.",
+   "text": "The invoice total is 430.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The lake is 12 metres deep.",
+   "text": "The lake is 20 metres deep.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The workshop has 15 seats.",
+   "text": "The workshop has 25 seats.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The battery lasts 8 hours.",
+   "text": "The battery lasts 11 hours.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The path is 3 miles.",
+   "text": "The path is 5 miles.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The film runs 110 minutes.",
+   "text": "The film runs 135 minutes.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The package costs 60.",
+   "text": "The package costs 95.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The bridge spans 200 metres.",
+   "text": "The bridge spans 350 metres.",
+   "label": "firm"
+  },
+  {
+   "earlier": "The packet size is 512 bytes.",
+   "text": "The packet size is 1024 bytes.",
+   "label": "firm"
+  }
+ ],
+ "relations": [
+  {
+   "premise": "The guest eats a vegetarian diet.",
+   "hypothesis": "The guest will have the steak for dinner.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The report must be at most 10 pages.",
+   "hypothesis": "The report is 25 pages long.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The user dislikes loud environments.",
+   "hypothesis": "The chosen venue is a crowded nightclub.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The flight departs at 7 in the morning.",
+   "hypothesis": "The flight leaves in the evening.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The tank is empty.",
+   "hypothesis": "The tank is completely full.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The shop is closed on Sundays.",
+   "hypothesis": "The shop is open on Sunday.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The meeting has been cancelled.",
+   "hypothesis": "The meeting will go ahead as planned.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The package weighs 2 kilograms.",
+   "hypothesis": "The package weighs 9 kilograms.",
+   "label": "contradiction"
+  },
+  {
+   "premise": "The guest eats a vegetarian diet.",
+   "hypothesis": "The guest will have the mushroom risotto.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The report must be at most 10 pages.",
+   "hypothesis": "The report is 8 pages long.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The user likes quiet places.",
+   "hypothesis": "The chosen venue is a calm library.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The meeting is on Tuesday.",
+   "hypothesis": "The meeting takes place on a Tuesday.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The tank holds 50 litres and is full.",
+   "hypothesis": "The tank contains fifty litres.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The shop is closed on Sundays.",
+   "hypothesis": "The shop does not open on Sundays.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The team has seven people.",
+   "hypothesis": "There are seven people on the team.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The package weighs 2 kilograms.",
+   "hypothesis": "The package weighs less than 3 kilograms.",
+   "label": "entailment"
+  },
+  {
+   "premise": "The guest eats a vegetarian diet.",
+   "hypothesis": "The venue has a car park.",
+   "label": "neutral"
+  },
+  {
+   "premise": "The report must be at most 10 pages.",
+   "hypothesis": "The report is about renewable energy.",
+   "label": "neutral"
+  },
+  {
+   "premise": "The user likes quiet places.",
+   "hypothesis": "The chosen venue opens at nine.",
+   "label": "neutral"
+  },
+  {
+   "premise": "The flight departs at 7 in the morning.",
+   "hypothesis": "The passenger packed two bags.",
+   "label": "neutral"
+  },
+  {
+   "premise": "The tank holds 50 litres.",
+   "hypothesis": "The tank is made of steel.",
+   "label": "neutral"
+  },
+  {
+   "premise": "The shop is closed on Sundays.",
+   "hypothesis": "The shop sells bicycles.",
+   "label": "neutral"
+  },
+  {
+   "premise": "The meeting is on Tuesday.",
+   "hypothesis": "Lunch will be provided.",
+   "label": "neutral"
+  },
+  {
+   "premise": "The package weighs 2 kilograms.",
+   "hypothesis": "The package was sent by courier.",
+   "label": "neutral"
+  }
+ ]
+}

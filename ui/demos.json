@@ -1,0 +1,29 @@
+[
+ {"name": "Change of mind", "blurb": "A budget change makes an earlier choice stale.", "lines": [
+  "The budget is at most 1000 dollars.",
+  "I'm considering Alpha or Beta for the laptop.",
+  "Alpha costs 900 dollars.",
+  "Beta costs 600 dollars.",
+  "Let's go with Alpha for the laptop.",
+  "I changed my mind, make the budget 700 dollars.",
+  "Let's go with Beta for the laptop."]},
+ {"name": "Contradiction vs correction", "blurb": "Same clash, handled differently depending on what the user means.", "lines": [
+  "The trip lasts 5 days.",
+  "The trip lasts 8 days.",
+  "Sorry, I meant 8 days.",
+  "The venue holds 40 people.",
+  "Sorry, the venue holds 55 people."]},
+ {"name": "Ambiguous and hedged", "blurb": "The bot asks instead of guessing.", "lines": [
+  "The laptop price is 900 dollars.",
+  "The phone price is 500 dollars.",
+  "Make the price 700 dollars.",
+  "The budget is at most 1000 dollars.",
+  "Maybe make the budget 600 dollars?",
+  "Yes, make it 600 dollars."]},
+ {"name": "Preferences", "blurb": "Likes and dislikes stay soft, scoped and versioned.", "lines": [
+  "I prefer Python.",
+  "I really don't like bulky laptops.",
+  "For this project, I want to use Java.",
+  "I prefer lightweight laptops with 32 GB RAM.",
+  "Actually I like Rust instead."]}
+]

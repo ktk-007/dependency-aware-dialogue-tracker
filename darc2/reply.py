@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from .prefs import tokens
 from .types import Kind, Status, to_number
 
 _NUM = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
@@ -49,6 +50,20 @@ def change_summary(engine, tr) -> str:
             lines.append(f"Adopted into committed state: {e['before']}.")
         elif op == "CONFIRM":
             lines.append(f"Confirmed: {e['after']}.")
+        elif op == "PREFER":
+            lines.append(f"Noted a preference (a soft preference, not a requirement): {e['after']}.")
+        elif op == "PREFER_SCOPED":
+            lines.append(f"Noted a preference that applies only in its own context: {e['after']}.")
+        elif op == "PREFER_CHANGE":
+            lines.append(f"Preference updated: {e['before']}  →  {e['after']}. The earlier one is kept in history.")
+        elif op == "PREFER_CONFLICT":
+            lines.append(f"Preference not applied yet, it conflicts with an earlier one: {e['after']}.")
+        elif op == "PREFER_RESOLVE":
+            lines.append(f"Preference conflict resolved: keeping {e['after']}.")
+        elif op == "PREFER_MISMATCH":
+            lines.append(f"Heads up (soft): {e['after']}.")
+        elif op == "PREFER_TRADEOFF":
+            lines.append(f"Noted a trade-off between preferences: {e['after']}.")
         elif op == "RESOLVE":
             lines.append(f"Dispute resolved: keeping {e['after']}.")
         elif op == "DISCARD":
@@ -84,6 +99,39 @@ def change_summary(engine, tr) -> str:
     return "\n".join(lines) if lines else "Nothing in that message changes the tracked state."
 
 
+def _verify_with_nli(engine, tr, text: str) -> list[str]:
+    """Each declarative sentence of the reply is tested against the most related committed statements.
+    A contradiction fails the reply. Questions and sentences with no related statement are not tested."""
+    from .engine import CONFLICT_TAU
+    from .verifier import NullVerifier, split_sentences
+    v = engine.verifier
+    if isinstance(v, NullVerifier):
+        return []
+    live = engine._live_sentences()
+    if not live:
+        return []
+    pairs, meta = [], []
+    for sent in split_sentences(text):
+        if sent.endswith("?"):
+            continue
+        st = tokens(sent)
+        ranked = sorted(live, key=lambda t: -len(tokens(t[1]) & st))
+        for nid, prem in ranked[:3]:
+            if tokens(prem) & st:
+                pairs.append((prem, sent))
+                meta.append((nid, sent))
+    issues = []
+    if pairs:
+        for (nid, sent), (prem, _), r in zip(meta, pairs, v.relations(pairs)):
+            if not r:
+                continue
+            tr.verifier.append({"task": "reply", "premise": prem, "hypothesis": sent,
+                                "scores": {k: round(x, 3) for k, x in r.items()}})
+            if r["contradiction"] >= CONFLICT_TAU:
+                issues.append(f"contradicts tracked state ({nid}): \"{sent[:80]}\"")
+    return issues
+
+
 def check_reply(engine, tr, text: str) -> dict:
     g = engine.g
     issues: list[str] = []
@@ -113,13 +161,28 @@ def check_reply(engine, tr, text: str) -> dict:
     lowered = text.lower()
     if tr.clarifications and "?" not in text:
         issues.append("did not ask the clarifying question")
-    if tr.impact.get("newly_violated") and not re.search(r"violat|exceed|over|conflict|break|limit|budget|constraint|too", lowered):
-        issues.append("ignored a newly violated constraint")
-    if tr.impact.get("newly_stale") and not re.search(r"stale|re-?check|affect|depend|outdated|no longer|review|update", lowered):
-        issues.append("ignored newly stale decisions")
+    # A reply must engage with what the engine says changed. "Engage" is tested against the state's own words
+    # (the affected item's attribute / value tokens), never against a hand-written keyword list.
+    said = tokens(text)
+
+    def engages(ids) -> bool:
+        words = set()
+        for i in ids:
+            if i in g.nodes:
+                words |= tokens(g.nodes[i].label) | tokens(str(g.nodes[i].alias or ""))
+        return not words or bool(words & said)
+
+    if tr.impact.get("newly_violated"):
+        ids = list(tr.impact["newly_violated"]) + [c for v in tr.impact["newly_violated"].values() for c in v]
+        if not engages(ids):
+            issues.append("ignored a newly violated limit")
+    if tr.impact.get("newly_stale"):
+        if not engages(list(tr.impact["newly_stale"])):
+            issues.append("ignored newly stale decisions")
     for n in g.nodes.values():
         if n.status == Status.HYPOTHETICAL and re.search(r"\b(is now|has been (set|changed)|updated to)\b.*" + re.escape(str(n.value)), lowered):
             issues.append("presented a hypothetical as committed")
+    issues += _verify_with_nli(engine, tr, text)
     return {"ok": not issues, "issues": issues}
 
 

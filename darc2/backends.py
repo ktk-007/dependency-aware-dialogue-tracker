@@ -36,13 +36,22 @@ Each operation has:
   For CONSTRAINT: comparator (<=, <, >=, >, ==), bound (number), aggregate ("sum" for a combined limit, else "none")
   For DECISION: stage (CONSIDERED, PROPOSED, SELECTED, CONFIRMED, WITHDRAWN) and group (shared by alternatives)
 
+  For PREFER (a like, dislike or priority; NOT a fact and NOT a requirement): value, polarity (positive|negative),
+  preference_type (explicit|inferred), priority (low|medium|high), condition (when it applies, e.g. "for <context>"),
+  confidence (0-1; below 1 for inferred), tradeoff_with (ids of preferences it trades off against)
+  Optional on any operation: scope (a temporary value, e.g. "for <period>"), certainty (0-1; use <0.6 for "maybe", "I think"),
+  conflicts_with (ids this item cannot coexist with: you judge the meaning, the engine tracks it)
+
 Rules:
+- PREFER: "I prefer <thing>", "I don't like <thing>", "for <context> I want <thing>". Preferences never become facts or constraints.
+- Hedged language ("maybe", "I think", "around") -> certainty below 0.6; the engine will ask instead of overwriting.
 - REVISE: the user changes a value on purpose. CORRECT: the user says the earlier value was wrong.
 - CONTRADICT: two incompatible claims were made and neither is retracted.
 - HYPOTHETICAL language ("what if", "suppose") -> HYPOTHESIZE; never change committed state.
 - Options being compared are separate DECISION items with stage CONSIDERED, not selections.
 - Use target ids from the current state when updating. Do not re-add unchanged state.
 - If nothing changes, output {"operations": []}.
+- Never invent a target: "the cheaper one" or "that one" are copied as the value; the engine resolves or asks.
 - No commentary, JSON only."""
 
 REPLY_PROMPT = """You are the assistant in a conversation. Reply naturally and briefly to the user.
@@ -84,6 +93,20 @@ class OllamaBackend:
                 {"role": "user", "content": f"Committed state:\n{state_text}\n\nWhat changed:\n{change_summary}\n\nUser said: {user_text}"}]
         return self._chat(msgs, False, 200)
 
+    def chat(self, messages, json_mode: bool = False, max_tokens: int = 400, temperature: float = 0.3) -> str:
+        if json_mode:
+            return self._chat(messages, True, max_tokens)
+        body = {"model": self.model, "messages": messages, "stream": False,
+                "options": {"temperature": temperature, "num_predict": max_tokens}}
+        req = urllib.request.Request(self.host + "/api/chat", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            return json.loads(r.read())["message"]["content"]
+
+    def models(self) -> list:
+        with urllib.request.urlopen(self.host + "/api/tags", timeout=3) as r:
+            return [m["name"] for m in json.loads(r.read()).get("models", [])]
+
 
 # --------------------------------------------------------------------------- Hugging Face
 class HFBackend:
@@ -117,6 +140,59 @@ class HFBackend:
                 {"role": "user", "content": f"Committed state:\n{state_text}\n\nWhat changed:\n{change_summary}\n\nUser said: {user_text}"}]
         return self._gen(msgs, 160)
 
+    def chat(self, messages, json_mode: bool = False, max_tokens: int = 400, temperature: float = 0.3) -> str:
+        return self._gen(messages, max_tokens)
+
+
+class FnLLM:
+    """Wrap ANY chat function `fn(messages: list[dict]) -> str` (OpenAI/Anthropic client, a local model, a rule bot)
+    so DARC can sit in front of it. This is the plugin seam."""
+    name = "function"
+
+    def __init__(self, fn, label: str = "custom bot"):
+        self.fn, self.label = fn, label
+
+    def chat(self, messages, json_mode: bool = False, max_tokens: int = 400, temperature: float = 0.3) -> str:
+        return self.fn(messages)
+
+
+class LLMExtractor:
+    """State extraction with any chat-capable model: asks it for operations as JSON."""
+    name = "llm-extractor"
+
+    def __init__(self, llm):
+        self.llm = llm
+
+    def propose(self, user_text, state_text, chat=None):
+        return self.llm.chat(_build_messages(user_text, state_text, chat), json_mode=True, max_tokens=500)
+
+
+class HybridExtractor:
+    """Model first; if its output cannot be parsed at all (small models do this), fall back to the offline cue
+    extractor for that turn. The fallback is recorded in the trace, never hidden."""
+    name = "hybrid-extractor"
+
+    def __init__(self, primary, fallback):
+        self.primary, self.fallback = primary, fallback
+        self.last = "primary"
+
+    def bind(self, engine):
+        if hasattr(self.fallback, "bind"):
+            self.fallback.bind(engine)
+
+    def propose(self, user_text, state_text, chat=None):
+        from .schema import parse_operations
+        try:
+            raw = self.primary.propose(user_text, state_text, chat)
+            props, diags = parse_operations(raw)
+            if props or not any(d.code in ("unparseable_output", "no_operations_key", "bad_shape") for d in diags):
+                self.last = "primary"
+                return raw
+        except Exception:
+            pass
+        self.last = "fallback"
+        return self.fallback.propose(user_text, state_text, chat)
+
 
 # --------------------------------------------------------------------------- offline heuristic
 _NUMWORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
@@ -125,7 +201,8 @@ _STOP_UNIT = {"for", "on", "in", "of", "to", "at", "and", "but", "so", "because"
               "an", "is", "are", "will", "with", "from", "that", "which", "if", "when", "per", "then", "or",
               "instead", "now", "total", "please", "it", "we", "i", "be", "not", "no"}
 _FILLER = re.compile(r"^(?:(?:ok(?:ay)?|well|so|also|and|then|please|hmm|yes|yeah|right|now|but|btw|oh|um|actually|sorry|"
-                     r"correction|my bad|my mistake|i meant|i mean|scratch that|wait|hold on|no|"
+                     r"correction|my bad|my mistake|i meant|i mean|scratch that|wait|hold on|no|on second thought|"
+                     r"i(?:'ve| have)? (?:changed|change) my mind(?: about (?:it|that))?|"
                      r"let'?s assume|assum(?:e|ing)(?: that)?)\b[,:\s]*)+", re.I)
 _CHANGE_VERBS = r"(?:set|change|make|move|update|switch|bump|raise|lower|increase|decrease|adjust|modify|revise|correct|fix)"
 _CMP = [("at most", "<="), ("no more than", "<="), ("not more than", "<="), ("up to", "<="), ("maximum of", "<="),
@@ -147,8 +224,16 @@ _KEEP = re.compile(r"\b(keep|stick with|still (?:good|fine|valid|works)|stays|le
 _DEP_CUE = re.compile(r"\b(because|based on|since|given|depends? on|due to|according to|within|using|as per)\b", re.I)
 
 
+_ONE_AFTER = re.compile(r"(?:\b(?:that|this|the|other|either|which|whichever|any|no|each|every)|\w(?:er|est))\s+$", re.I)
+
+
 def _wordnum(s: str) -> str:
-    return re.sub(r"\b(" + "|".join(_NUMWORDS) + r")\b", lambda m: str(_NUMWORDS[m.group(1).lower()]), s, flags=re.I)
+    def sub(m):
+        w = m.group(1).lower()
+        if w == "one" and _ONE_AFTER.search(s[:m.start()]):
+            return m.group(1)                  # "that one", "the cheaper one": a pronoun, not the number 1
+        return str(_NUMWORDS[w])
+    return re.sub(r"\b(" + "|".join(_NUMWORDS) + r")\b", sub, s, flags=re.I)
 
 
 def _grab_value(rest: str):
@@ -166,6 +251,54 @@ def _grab_value(rest: str):
         return (int(num) if num is not None and float(num).is_integer() else num), unit
     m = re.match(r"(?:(?:a|an|the)\s+)?(.+?)(?=\s+(?:and|but|because|since|so|which|that|for|to|at|with)\b|[,;]|$)", rest, re.I)
     return (m.group(1).strip() if m else rest), None
+
+
+_PREF_STRONG = (r"prefer(?:s|red)?|favou?r|(?:really |absolutely |truly )?(?:like|love|enjoy|adore)|would rather|'d rather|would prefer|'d prefer|"
+                r"dislike|hate|detest|can'?t stand|cannot stand|(?:do not|don'?t|do n't) (?:really )?(?:like|enjoy|love)|not (?:a )?(?:big )?fan of|avoid")
+_PREF_WEAK = r"want|(?:would|'d) like|(?:do not|don'?t|do n't|never) want|need"
+_PREF_NEG = re.compile(r"^(?:dislike|hate|detest|can'?t stand|cannot stand|(?:do not|don'?t|do n't)\b.*|not (?:a )?(?:big )?fan of|avoid|never want)$", re.I)
+_PREF_RE = re.compile(
+    r"^(?:(?P<pre>(?:for|on|in|during|while|when|if)\s+[^,]+?)\s*,\s*)?(?:i|we)\s*(?P<adv>(?:(?:really|strongly|definitely|absolutely|always|usually|generally|mostly|typically|often|tend to|slightly|kind of|a bit|somewhat|truly)\s+)*)"
+    r"(?P<verb>" + _PREF_STRONG + "|" + _PREF_WEAK + r")\s+(?P<rest>.+)$", re.I)
+_PREF_COND = re.compile(r"\s+(?P<c>(?:when|if|while|during|whenever)\s+.+|for\s+(?:this|that|the|my|our)\s+\w+(?:\s+\w+)?)$", re.I)
+
+
+def _prefer_ops(c: str, evidence: str):
+    m = _PREF_RE.match(c.strip())
+    if not m:
+        return None
+    verb = re.sub(r"\s+", " ", m.group("verb").lower())
+    adv = (m.group("adv") or "").lower()
+    rest = m.group("rest").strip().rstrip(".!?, ")
+    pre = (m.group("pre") or "").strip() or None
+    weak = bool(re.fullmatch(_PREF_WEAK, verb, re.I))
+    if weak and not pre and not re.match(r"^(?:do not|don'?t|do n't|never)\b", verb):
+        return None                                   # "I want a table for two" is a request, not a preference
+    if re.fullmatch(r"(?:it|that|this|them|those|these|one)", rest, re.I) or not rest:
+        return None
+    if re.search(_NUM, rest) and any(re.search(r"(?<![a-z0-9])" + re.escape(ph) + r"(?![a-z0-9])", rest.lower()) for ph, _ in _CMP):
+        return None                                   # "I want it under 500": a constraint, handled elsewhere
+    cond = pre
+    cm = _PREF_COND.search(rest)
+    if cm:
+        cond = cm.group("c").strip()
+        rest = rest[: cm.start()].strip()
+    rest = re.sub(r"^(?:to\s+(?:use|have|get|see|work with|go with|do)\s+|to\s+|using\s+)", "", rest, flags=re.I)
+    rest = re.sub(r"^(?:a|an|the|my|our)\s+", "", rest, flags=re.I).strip()
+    rest = re.sub(r"\s+(?:instead|now|anymore|any more|these days|from now on)$", "", rest, flags=re.I).strip()
+    if not rest:
+        return None
+    neg = bool(_PREF_NEG.match(verb)) or bool(re.match(r"^(?:do not|don'?t|do n't|never)\b", verb))
+    prio = "high" if re.search(r"really|strongly|definitely|absolutely|always|truly", adv) else \
+           "low" if re.search(r"slightly|kind of|a bit|somewhat", adv) else "medium"
+    inferred = bool(re.search(r"usually|generally|mostly|typically|often|tend to", adv))
+    op = {"op": "PREFER", "attribute": "preference", "value": rest, "polarity": "negative" if neg else "positive",
+          "priority": prio, "preference_type": "inferred" if inferred else "explicit", "evidence": evidence}
+    if inferred:
+        op["confidence"] = 0.6
+    if cond:
+        op["condition"] = cond
+    return [op]
 
 
 class HeuristicBackend:
@@ -332,6 +465,12 @@ class HeuristicBackend:
         if hyp:
             c = re.sub(r".*?\b(?:what if|suppose|supposing|imagine|hypothetically|say if|what would happen if|if we (?:were|had|used|made|went|switched|changed))\s+", "", c, flags=re.I)
 
+        # preferences (Preference State: never facts, never constraints)
+        if not hyp:
+            pops = _prefer_ops(c, evidence)
+            if pops:
+                return pops
+
         # decisions
         m = _CONSIDER.search(c)
         if m and not hyp:
@@ -384,6 +523,11 @@ class HeuristicBackend:
                 op = {"op": "HYPOTHESIZE" if hyp else ("REVISE" if _CHANGE.search(c) else "ADD"), "kind": "CONSTRAINT",
                       "subject": subj, "attribute": attr, "comparator": comp, "bound": val, "unit": unit,
                       "aggregate": agg, "evidence": evidence}
+                if attr == "*":
+                    nm = re.sub(r"^(?:the|our|my)\s+", "", attr_phrase.strip(), flags=re.I).strip()
+                    nm = re.sub(r"\b(total|combined|altogether|overall|in all|in total|sum|together|must|should|be|keep|spend|spending)\b", " ", nm, flags=re.I).strip()
+                    if nm and len(nm.split()) <= 2:
+                        op["alias"] = nm
                 return [op]
 
         # elliptical value-only reply ("sorry, I meant 14 days"): applies to the thing last discussed
@@ -392,6 +536,8 @@ class HeuristicBackend:
             last = None
             for ev in reversed(g.events):
                 nd = g.nodes.get(ev.node_id) if ev.node_id else None
+                if nd and nd.status == Status.HYPOTHETICAL:
+                    return [{"op": "CONFIRM", "target": nd.id, "evidence": evidence}]      # "yes, make it 100" after a what-if
                 if nd and nd.kind in (Kind.FACT, Kind.ASSUMPTION) and nd.status in (Status.ACTIVE, Status.DISPUTED):
                     last = nd
                     break
@@ -403,6 +549,29 @@ class HeuristicBackend:
                 return [{"op": opname, "kind": last.kind.value, "subject": last.subject, "attribute": last.attribute,
                          "value": val, "unit": unit or last.unit, "evidence": evidence}]
 
+        # a number-only change to a named limit: "make the budget 100 dollars", "the budget is now 100"
+        cm = re.match(r"^(?:maybe\s+|perhaps\s+)?(?:" + _CHANGE_VERBS + r"\s+)?(?:the\s+|our\s+|my\s+)?(?P<left>[A-Za-z][\w' ]*?)\s+(?:is\s+(?:now\s+)?|to\s+|be\s+)?(?P<right>" + _NUM + r"(?:\s*[A-Za-z°/%]+)?)$", c, re.I) if g else None
+        if cm:
+            lname = norm(cm.group("left"))
+            hit = [n for n in g.nodes.values() if n.kind == Kind.CONSTRAINT and n.status in (Status.ACTIVE, Status.DISPUTED)
+                   and lname and lname in (norm(n.alias or ""), norm(n.attribute))]
+            if len(hit) == 1:
+                val, unit = _grab_value(cm.group("right"))
+                n = hit[0]
+                op = {"op": "HYPOTHESIZE" if hyp else ("CORRECT" if _CORRECT.search(whole) else "REVISE"), "kind": "CONSTRAINT",
+                      "subject": n.subject, "attribute": n.attribute, "comparator": n.comparator, "bound": val,
+                      "unit": unit or n.unit, "aggregate": n.aggregate, "evidence": evidence}
+                if n.alias:
+                    op["alias"] = n.alias
+                return [op]
+
+        # direct change form without a copula: "make the budget 100 dollars", "set the price 700"
+        dm = re.match(r"^(?:maybe\s+|perhaps\s+)?" + _CHANGE_VERBS + r"\s+(?:the\s+|our\s+|my\s+)?(?P<left>[A-Za-z][\w' ]*?)\s+(?:to\s+)?(?P<right>" + _NUM + r"(?:\s*[A-Za-z°/%]+)?)$", c, re.I)
+        if dm and not re.fullmatch(r"(?:it|that|this)", dm.group("left").strip(), re.I):
+            c = f"{dm.group('left').strip()} is {dm.group('right')}"
+            changed_direct = True
+        else:
+            changed_direct = False
         # assignments
         c2 = re.sub(r"^" + _CHANGE_VERBS + r"\s+", "", c, flags=re.I)
         changed = c2 != c
@@ -434,7 +603,7 @@ class HeuristicBackend:
             opname = "HYPOTHESIZE"
         elif _CORRECT.search(whole) or _CORRECT.search(c):
             opname = "CORRECT"
-        elif changed or _CHANGE.search(c):
+        elif changed or changed_direct or _CHANGE.search(c):
             opname = "REVISE"
         else:
             opname = "ADD"
