@@ -193,6 +193,8 @@ class DependencyGraph:
         for c in self.nodes.values():
             if c.kind != Kind.CONSTRAINT or c.status != Status.ACTIVE:
                 continue
+            if c.bound is None:   # a constraint without a numeric bound cannot be evaluated; never crash the turn
+                continue
             attr, subj = norm(c.attribute), norm(c.subject)
             any_attr = c.attribute.strip() == "*"   # "*": every amount in the constraint's unit
             contrib, warns = [], []
