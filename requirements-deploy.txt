@@ -1,0 +1,2 @@
+# DARC runs on the Python standard library only, so the cloud deploy installs nothing.
+# (torch/transformers in requirements.txt are only for the optional local DeBERTa verifier.)
