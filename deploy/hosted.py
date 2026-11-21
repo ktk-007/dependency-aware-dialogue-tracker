@@ -18,8 +18,9 @@ class OpenAICompatBackend(OllamaBackend):
 
     def _post(self, messages, json_mode: bool, max_tokens: int, temperature: float) -> str:
         body = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
-        if "gpt-oss" in self.model or "gemini" in self.model:     # thinking models: keep it short so the JSON is not cut off
+        if "gpt-oss" in self.model:                                # thinking model: keep it short so the JSON is not cut off
             body["reasoning_effort"] = "low"
+        if "gpt-oss" in self.model or "gemini" in self.model:     # Gemini hangs on reasoning_effort; just leave room for thinking
             body["max_tokens"] = max_tokens * 3
         if json_mode:
             body["response_format"] = {"type": "json_object"}

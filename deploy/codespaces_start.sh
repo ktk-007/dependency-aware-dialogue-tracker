@@ -6,10 +6,11 @@ cd "$(dirname "$0")/.." || exit 1
 # Pick a current Flash model from the provider unless LLM_MODEL is set (Gemini model names change often).
 if [ -n "$LLM_API_KEY" ] && [ -z "$LLM_MODEL" ]; then
   LLM_MODEL=$(curl -fs -H "Authorization: Bearer $LLM_API_KEY" "${LLM_BASE_URL%/}/models" | python -c '
-import json, sys
+import json, re, sys
 ids = [m["id"].removeprefix("models/") for m in json.load(sys.stdin).get("data", [])]
-bad = ("lite", "image", "tts", "audio", "live", "embed", "preview", "exp")
-ok = sorted((i for i in ids if "flash" in i and not any(b in i for b in bad)), reverse=True)
+bad = ("lite", "image", "tts", "audio", "live", "embed", "preview", "exp", "omni", "robotics")
+ok = sorted((i for i in ids if re.fullmatch(r"gemini-[0-9.]+-flash", i) and not any(b in i for b in bad)),
+           key=lambda i: [int(x) for x in i.split("-")[1].split(".")], reverse=True)
 print(ok[0] if ok else "")' 2>/dev/null)
   export LLM_MODEL
   echo "Using model: ${LLM_MODEL:-none found (check the key)}"
